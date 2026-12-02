@@ -1,0 +1,6 @@
+{
+  "name": "Influ",
+  "description": "All-in-one social media cross-posting and multi-platform live-streaming studio. Create once, publish everywhere.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
