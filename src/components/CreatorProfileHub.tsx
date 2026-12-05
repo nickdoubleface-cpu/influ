@@ -1,64 +1,71 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowUpRight,
   Check,
-  ExternalLink,
-  Link2,
+  Coins,
+  Crown,
+  Mail,
+  MapPin,
+  Newspaper,
+  RefreshCw,
+  Share2,
   ShieldCheck,
   Sparkles,
   Upload,
-  Zap,
+  UserCog,
+  Wallet,
 } from 'lucide-react';
 import { TranslationDict } from '../i18n';
 import { api } from '../lib/api';
 import {
   ConnectedAccount,
+  CreditPricingConfig,
+  CreatorWalletSummary,
   CustomNetworkDefinition,
-  SocialPlatform,
+  PLAN_CATALOG,
+  SubscriptionPlanId,
   UserProfile,
 } from '../types';
-import { getAllAvailablePlatforms, getPlatformSpecSafe } from '../utils/planAccess';
+import { CURRENCY_CONVERSION_NOTE, formatMultiCurrency } from '../utils/currency';
+import { hasFullPlanAccess } from '../utils/planAccess';
 import { MediaThumb } from './MediaThumb';
-import { getPlatformColorClass, PlatformIcon } from './PlatformIcon';
 
 interface CreatorProfileHubProps {
   user: UserProfile;
-  accounts: ConnectedAccount[];
+  accounts?: ConnectedAccount[];
   customNetworks?: CustomNetworkDefinition[];
   t: TranslationDict;
+  creditsBalance?: number;
+  creditPricing?: CreditPricingConfig | null;
+  onCreditsBalanceChange?: (newBalance: number) => void;
+  onOpenCreditTopup?: () => void;
+  onOpenShareApp?: () => void;
+  onGoToFeed?: () => void;
   onUserUpdated: (user: UserProfile) => void;
-  onAccountUpdated: (account: ConnectedAccount) => void;
-  onAllAccountsUpdated: (accounts: ConnectedAccount[]) => void;
+  onAccountUpdated?: (account: ConnectedAccount) => void;
+  onAllAccountsUpdated?: (accounts: ConnectedAccount[]) => void;
   onGoToCompose: () => void;
-}
-
-interface NetworkDraft {
-  accountHandle: string;
-  accountName: string;
-  profileUrl: string;
-  networkBio: string;
-  followersCount: number;
-  externalAccountId: string;
-  accessToken: string;
-  bridgeEnabled: boolean;
-  connected: boolean;
+  onOpenPlanModal?: (highlight?: Exclude<SubscriptionPlanId, 'none'>) => void;
 }
 
 export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
   user,
-  accounts,
-  customNetworks = [],
   t,
+  creditsBalance,
+  creditPricing,
+  onCreditsBalanceChange,
+  onOpenCreditTopup,
+  onOpenShareApp,
+  onGoToFeed,
   onUserUpdated,
-  onAccountUpdated,
-  onAllAccountsUpdated,
   onGoToCompose,
+  onOpenPlanModal,
 }) => {
-  const allPlatforms = React.useMemo(
-    () => getAllAvailablePlatforms(customNetworks),
-    [customNetworks]
-  );
+  const isAdminUser = user.role === 'super_admin' || user.role === 'admin';
+  const isSuperAdmin = user.role === 'super_admin';
 
-  // Creator Identity State
+  // Creator Identity State (Consolidated here — zero profile controls inside Settings)
   const [displayName, setDisplayName] = useState(user.displayName);
   const [handle, setHandle] = useState(user.handle);
   const [category, setCategory] = useState(user.category || 'Digital Creator');
@@ -71,68 +78,78 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
   const [profileError, setProfileError] = useState<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Per-network editable drafts
-  const [selectedPlatform, setSelectedPlatform] = useState<SocialPlatform>('instagram');
-  const [drafts, setDrafts] = useState<Record<SocialPlatform, NetworkDraft>>(() => {
-    const initial = {} as Record<SocialPlatform, NetworkDraft>;
-    for (const p of allPlatforms) {
-      const acc = accounts.find((a) => a.platform === p);
-      const spec = getPlatformSpecSafe(p, customNetworks);
-      initial[p] = {
-        accountHandle: acc?.accountHandle || user.handle || '',
-        accountName: acc?.accountName || `${user.displayName} (${spec.name})`,
-        profileUrl: acc?.profileUrl || '',
-        networkBio: acc?.networkBio || '',
-        followersCount: acc?.followersCount || 0,
-        externalAccountId: acc?.externalAccountId || '',
-        accessToken: '',
-        bridgeEnabled: acc?.bridgeEnabled ?? true,
-        connected: acc?.connected ?? false,
-      };
-    }
-    return initial;
-  });
+  // Real Cash Creator Wallet & Withdrawal State
+  const [creatorWallet, setCreatorWallet] = useState<CreatorWalletSummary | null>(null);
+  const [loadingWallet, setLoadingWallet] = useState(true);
+  const [payoutMethod, setPayoutMethod] = useState<'MonCash' | 'NatCash' | 'Tranzak'>('MonCash');
+  const [payoutAccount, setPayoutAccount] = useState('');
+  const [savingPayoutAccount, setSavingPayoutAccount] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('250');
+  const [requestingWithdraw, setRequestingWithdraw] = useState(false);
+  const [walletNotice, setWalletNotice] = useState<string | null>(null);
+  const [walletError, setWalletError] = useState<string | null>(null);
 
-  // Sync drafts when accounts list or customNetworks update externally
-  React.useEffect(() => {
-    setDrafts((prev) => {
-      const next = { ...prev };
-      for (const p of allPlatforms) {
-        const acc = accounts.find((a) => a.platform === p);
-        const spec = getPlatformSpecSafe(p, customNetworks);
-        const current = next[p] || {
-          accountHandle: user.handle || '',
-          accountName: `${user.displayName} (${spec.name})`,
-          profileUrl: '',
-          networkBio: '',
-          followersCount: 0,
-          externalAccountId: '',
-          accessToken: '',
-          bridgeEnabled: true,
-          connected: false,
-        };
-        next[p] = acc
-          ? {
-              ...current,
-              accountHandle: acc.accountHandle || current.accountHandle,
-              accountName: acc.accountName || current.accountName,
-              profileUrl: acc.profileUrl || current.profileUrl,
-              networkBio: acc.networkBio || current.networkBio,
-              followersCount: acc.followersCount,
-              externalAccountId: acc.externalAccountId || current.externalAccountId,
-              bridgeEnabled: acc.bridgeEnabled,
-              connected: acc.connected,
-            }
-          : current;
+  const loadCreatorWallet = useCallback(async () => {
+    setLoadingWallet(true);
+    try {
+      const res = await api.getCreatorWallet();
+      setCreatorWallet(res.wallet);
+      setPayoutMethod(res.wallet.payoutMethod);
+      setPayoutAccount(res.wallet.payoutAccount || '');
+      if (typeof res.wallet.creditsBalance === 'number') {
+        onCreditsBalanceChange?.(res.wallet.creditsBalance);
       }
-      return next;
-    });
-  }, [accounts, allPlatforms, customNetworks, user.displayName, user.handle]);
+    } catch {
+      // silent if unavailable
+    } finally {
+      setLoadingWallet(false);
+    }
+  }, [onCreditsBalanceChange]);
 
-  const [savingNetwork, setSavingNetwork] = useState(false);
-  const [networkNotice, setNetworkNotice] = useState<string | null>(null);
-  const [networkError, setNetworkError] = useState<string | null>(null);
-  const [connectingAll, setConnectingAll] = useState(false);
+  useEffect(() => {
+    loadCreatorWallet();
+  }, [loadCreatorWallet]);
+
+  const handleSavePayoutAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPayoutAccount(true);
+    setWalletError(null);
+    setWalletNotice(null);
+    try {
+      const res = await api.updateCreatorPayoutAccount({
+        payoutMethod,
+        payoutAccount,
+      });
+      setCreatorWallet(res.wallet);
+      setWalletNotice('Kont pou resevwa lajan reyèl ou a anrejistre ak siksè!');
+    } catch (err: any) {
+      setWalletError(err?.message || 'Pa kapab sove nimewo peman an.');
+    } finally {
+      setSavingPayoutAccount(false);
+    }
+  };
+
+  const handleRequestWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRequestingWithdraw(true);
+    setWalletError(null);
+    setWalletNotice(null);
+    try {
+      const res = await api.requestCreatorWithdrawal({
+        amountHtg: Number(withdrawAmount),
+        payoutMethod,
+        payoutAccount: payoutAccount.trim() || undefined,
+      });
+      setCreatorWallet(res.wallet);
+      setWalletNotice(
+        `Demand retrè ${res.withdrawal.amountHtg.toLocaleString()} HTG voye bay administrasyon an!`
+      );
+    } catch (err: any) {
+      setWalletError(err?.message || 'Pa kapab soumèt demand retrè a.');
+    } finally {
+      setRequestingWithdraw(false);
+    }
+  };
 
   const handleAvatarUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -176,163 +193,40 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
     }
   };
 
-  const updateDraftField = <K extends keyof NetworkDraft>(
-    platform: SocialPlatform,
-    field: K,
-    value: NetworkDraft[K]
-  ) => {
-    setDrafts((prev) => ({
-      ...prev,
-      [platform]: {
-        ...prev[platform],
-        [field]: value,
-      },
-    }));
-  };
-
-  const handleSaveNetworkBridge = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const draft = drafts[selectedPlatform];
-    setSavingNetwork(true);
-    setNetworkError(null);
-    setNetworkNotice(null);
-    try {
-      const { account } = await api.saveNetworkProfile(selectedPlatform, {
-        accountHandle: draft.accountHandle,
-        accountName: draft.accountName,
-        profileUrl: draft.profileUrl,
-        networkBio: draft.networkBio,
-        followersCount: Number(draft.followersCount) || 0,
-        externalAccountId: draft.externalAccountId,
-        accessToken: draft.accessToken || undefined,
-        bridgeEnabled: draft.bridgeEnabled,
-        connected: true,
-      });
-      onAccountUpdated(account);
-      updateDraftField(selectedPlatform, 'accessToken', '');
-      updateDraftField(selectedPlatform, 'connected', true);
-      setNetworkNotice(
-        `${getPlatformSpecSafe(selectedPlatform, customNetworks).name} saved & linked to Influ publisher.`
-      );
-    } catch (err: any) {
-      setNetworkError(err.message);
-    } finally {
-      setSavingNetwork(false);
-    }
-  };
-
-  const handleConnectAll = async () => {
-    setConnectingAll(true);
-    setNetworkError(null);
-    try {
-      const { accounts: updatedList } = await api.connectAllAccounts();
-      onAllAccountsUpdated(updatedList);
-      setNetworkNotice(`All ${allPlatforms.length} authorized networks are connected and linked to your Influ publisher.`);
-    } catch (err: any) {
-      setNetworkError(err.message);
-    } finally {
-      setConnectingAll(false);
-    }
-  };
-
-  const activeDraft = drafts[selectedPlatform] || {
-    accountHandle: user.handle || '',
-    accountName: user.displayName || '',
-    profileUrl: '',
-    networkBio: '',
-    followersCount: 0,
-    externalAccountId: '',
-    accessToken: '',
-    bridgeEnabled: true,
-    connected: false,
-  };
-  const activeAccount = accounts.find((a) => a.platform === selectedPlatform);
-  const linkedCount = accounts.filter((a) => a.connected && a.bridgeEnabled).length;
+  const activePlan =
+    user.subscriptionStatus === 'active' && user.subscriptionPlan !== 'none'
+      ? PLAN_CATALOG[user.subscriptionPlan]
+      : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header + Influ Bridge Summary Banner */}
+    <div className="space-y-6 max-w-5xl">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-            {t.profileHubTitle}
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <UserCog className="w-5 h-5 text-indigo-500" />
+            <span>Pwofil Mwen</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t.profileHubSub}
+            Tout enfòmasyon pwofil ou, foto, biyografi ak plan abònman ou reyini nan espas sa a.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={connectingAll}
-            onClick={handleConnectAll}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            <Zap className="w-3.5 h-3.5 text-indigo-500" />
-            <span>{connectingAll ? 'Linking...' : t.connectAllNetworks}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onGoToCompose}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>
-              {t.publishNow} ({linkedCount}/{allPlatforms.length})
-            </span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onGoToCompose}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>{t.publishNow}</span>
+        </button>
       </div>
 
-      {/* Influ <-> Networks Bridge Indicator */}
-      <div className="bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center text-indigo-500 shrink-0">
-            <Link2 className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs font-semibold text-slate-900 dark:text-white">
-              {t.influBridgeTitle} · {linkedCount}/{allPlatforms.length} {t.connectedLabel}
-            </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              {t.influBridgeActiveDesc}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {allPlatforms.map((p) => {
-            const acc = accounts.find((a) => a.platform === p);
-            const active = Boolean(acc?.connected && acc?.bridgeEnabled);
-            const spec = getPlatformSpecSafe(p, customNetworks);
-            return (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setSelectedPlatform(p)}
-                className={`p-2 rounded-lg border transition-colors ${
-                  selectedPlatform === p
-                    ? 'border-indigo-500 bg-indigo-500/10'
-                    : active
-                      ? 'border-emerald-500/30 bg-emerald-500/5'
-                      : 'border-slate-200 dark:border-slate-800 opacity-50'
-                }`}
-                title={`${spec.name}: ${active ? t.connectedLabel : t.notConnectedLabel}`}
-              >
-                <PlatformIcon platform={p} className={`w-4 h-4 ${getPlatformColorClass(p)}`} />
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left 5 Columns: Main Creator Profile Form */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Main Creator Profile Form */}
         <form
           onSubmit={handleSaveCreatorProfile}
-          className="xl:col-span-5 bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+          className="lg:col-span-7 bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
         >
           <div className="flex items-center gap-4 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="w-16 h-16 rounded-full overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
@@ -341,6 +235,9 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
             <div className="space-y-1.5 min-w-0">
               <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {displayName}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {handle} · {user.email}
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -356,7 +253,7 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Avatar</span>
+                  <span>Chanje Foto Pwofil</span>
                 </button>
               </div>
             </div>
@@ -365,7 +262,7 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Display Name
+                Non Afichaj (Display Name)
               </label>
               <input
                 type="text"
@@ -377,7 +274,7 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Global Handle
+                Handle (@nom)
               </label>
               <input
                 type="text"
@@ -392,25 +289,25 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Creator Category
+                Kategori Kreyatè
               </label>
               <input
                 type="text"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                placeholder="Video, Tech, Music..."
+                placeholder="Videyo, Mizik, Teknoloji..."
                 className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Location
+                Zòn / Vil (Pou Periferi DM)
               </label>
               <input
                 type="text"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder="Port-au-Prince / NYC"
+                placeholder="Pòtoprens / Kap-Ayisyen..."
                 className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -418,20 +315,20 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Website / Link-in-Bio
+              Sit Web / Lyen Pèsonèl
             </label>
             <input
               type="url"
               value={website}
               onChange={(e) => setWebsite(e.target.value)}
-              placeholder="https://yoursite.com"
+              placeholder="https://sitou.com"
               className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Creator Bio
+              Biyografi Kreyatè
             </label>
             <textarea
               rows={3}
@@ -448,7 +345,7 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
               {profileSaved && (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>Saved</span>
+                  <span>Pwofil la anrejistre!</span>
                 </>
               )}
             </div>
@@ -457,209 +354,459 @@ export const CreatorProfileHub: React.FC<CreatorProfileHubProps> = ({
               disabled={savingProfile}
               className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
             >
-              {savingProfile ? 'Saving...' : t.saveProfileBtn}
+              {savingProfile ? 'Ap Sove...' : t.saveProfileBtn}
             </button>
           </div>
         </form>
 
-        {/* Right 7 Columns: Per-Network Credentials & Influ Publishing Bridge Editor */}
-        <div className="xl:col-span-7 bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              {t.networkIdentityTitle}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t.networkIdentitySub}
+        {/* Right 5 Columns: Account Summary, Anonymity & Subscription Plan */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <Crown className="w-4 h-4 text-indigo-500" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Abònman &amp; Plan Ou
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {isAdminUser
+                ? 'Kont Administratè (VIP Par Defo) — aksè konplè sou tout espas ak zouti platfòm nan.'
+                : user.isVip
+                  ? 'Kont VIP Full Access — aksè konplè debloke.'
+                  : activePlan
+                    ? `${activePlan.name} (${formatMultiCurrency(activePlan.priceHtg).fullText}) — ${activePlan.description}`
+                    : `Okenn plan aktif. Chwazi Plan Nwèl Gratis ($0.00 · Pataje APK), ${formatMultiCurrency(1000).fullText}, oswa ${formatMultiCurrency(2000).fullText}.`}
             </p>
+            <div className="text-[11px] font-mono text-slate-400">
+              {CURRENCY_CONVERSION_NOTE}
+            </div>
+            {onOpenPlanModal && !isAdminUser && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPlanModal(
+                    hasFullPlanAccess(user)
+                      ? 'pro_1000'
+                      : user.subscriptionPlan === 'starter_500' ||
+                          user.subscriptionPlan === 'christmas_apk'
+                        ? 'pro_1000'
+                        : 'christmas_apk'
+                  )
+                }
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>{hasFullPlanAccess(user) ? 'Jere Plan Ou' : 'Chwazi / Upgrade Plan'}</span>
+              </button>
+            )}
           </div>
 
-          {/* Network Selector Tabs */}
-          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#0B0F17] rounded-xl">
-            {allPlatforms.map((p) => {
-              const isSelected = selectedPlatform === p;
-              const acc = accounts.find((a) => a.platform === p);
-              const spec = getPlatformSpecSafe(p, customNetworks);
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => {
-                    setSelectedPlatform(p);
-                    setNetworkNotice(null);
-                    setNetworkError(null);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    isSelected
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <PlatformIcon platform={p} className={`w-3.5 h-3.5 ${getPlatformColorClass(p)}`} />
-                  <span>{spec.name.split(' ')[0]}</span>
-                  {acc?.connected && (
-                    <Check className="w-3 h-3 text-emerald-500" />
-                  )}
-                </button>
-              );
-            })}
+          <div className="bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Detay Idantite &amp; Periferi
+              </h3>
+            </div>
+            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+              <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 dark:border-slate-800">
+                <span className="text-slate-400 inline-flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5" />
+                  Imèl Prive
+                </span>
+                <span className="font-mono text-[11px] text-slate-900 dark:text-white truncate">
+                  {user.email}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 dark:border-slate-800">
+                <span className="text-slate-400 inline-flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5" />
+                  Zòn Periferi
+                </span>
+                <span className="font-medium text-slate-900 dark:text-white truncate">
+                  {location || 'Detekte Otomatikman pa Rezo'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+                Sou Rezo INFLU a, imèl ou pa janm parèt. Lòt itilizatè yo wè sèlman ID anonim ou an lè y ap voye mesaj prive (DM).
+              </p>
+            </div>
           </div>
+        </div>
+      </div>
 
-          {/* Active Network Control Form */}
-          <form onSubmit={handleSaveNetworkBridge} className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <PlatformIcon
-                  platform={selectedPlatform}
-                  className={`w-4 h-4 ${getPlatformColorClass(selectedPlatform)}`}
-                />
-                <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                  {getPlatformSpecSafe(selectedPlatform, customNetworks).name}
-                </span>
-                <span className="text-slate-400" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className={`text-xs font-medium ${
-                    activeAccount?.connected ? 'text-emerald-500' : 'text-slate-500'
-                  }`}
-                >
-                  {activeAccount?.connected ? t.connectedLabel : t.notConnectedLabel}
-                </span>
-              </div>
+      {/* Bous Kredi Piblikasyon Mwen (Pou Creator ak Lòt Admin yo) */}
+      {(() => {
+        const effectivePricing = creatorWallet?.creditPricing || creditPricing;
+        const effectiveBalance =
+          typeof creatorWallet?.creditsBalance === 'number'
+            ? creatorWallet.creditsBalance
+            : creditsBalance ?? 0;
+        const costs =
+          user.role === 'admin'
+            ? effectivePricing?.otherAdminCosts
+            : effectivePricing?.creatorCosts;
+        const packHtg = effectivePricing?.packPriceHtg ?? 50;
+        const packCredits = effectivePricing?.packCredits ?? 10;
+        const minPublishCost = costs?.publishPost ?? 3;
+        const pubsPerPack = minPublishCost > 0 ? Math.floor(packCredits / minPublishCost) : 0;
+        const hasEnoughToPublish = isSuperAdmin || effectiveBalance >= minPublishCost;
 
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={activeDraft.bridgeEnabled}
-                  onChange={(e) =>
-                    updateDraftField(selectedPlatform, 'bridgeEnabled', e.target.checked)
-                  }
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>Influ Auto-Publish Link</span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        return (
+          <div className="bg-white dark:bg-[#131A26] border border-amber-500/35 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Account Handle / Username
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={activeDraft.accountHandle}
-                  onChange={(e) =>
-                    updateDraftField(selectedPlatform, 'accountHandle', e.target.value)
-                  }
-                  placeholder="@yourhandle"
-                  className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Coins className="w-4 h-4 text-amber-500" />
+                  <span>
+                    Bous Kredi Piblikasyon Mwen ({user.role === 'admin' ? 'Admin Delege' : isSuperAdmin ? 'Super Admin' : 'Kreyatè'})
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isSuperAdmin
+                    ? 'Super Admin gen aksè ilimite san kredi.'
+                    : `${packHtg} Gdes = ${packCredits} Kredi (${pubsPerPack} piblikasyon) · Chak pataj app la = +1 Kredi gratis!`}
+                </p>
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Channel / Page Display Name
-                </label>
-                <input
-                  type="text"
-                  value={activeDraft.accountName}
-                  onChange={(e) =>
-                    updateDraftField(selectedPlatform, 'accountName', e.target.value)
-                  }
-                  placeholder="Creator Studio"
-                  className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                {!isSuperAdmin && onOpenShareApp && (
+                  <button
+                    type="button"
+                    onClick={onOpenShareApp}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Pataje App (+1 Kredi)</span>
+                  </button>
+                )}
+                {!isSuperAdmin && onOpenCreditTopup && (
+                  <button
+                    type="button"
+                    onClick={onOpenCreditTopup}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Rechaje Kredi ({packHtg} Gdes = {packCredits} Kredi)</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Profile / Page URL
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="url"
-                    value={activeDraft.profileUrl}
-                    onChange={(e) =>
-                      updateDraftField(selectedPlatform, 'profileUrl', e.target.value)
-                    }
-                    placeholder={`https://${selectedPlatform}.com/yourhandle`}
-                    className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  {activeDraft.profileUrl && (
-                    <a
-                      href={activeDraft.profileUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-500"
-                      title="Open profile URL"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
+            {!hasEnoughToPublish && (
+              <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />
+                  <span>
+                    Ou pa gen ase kredi ({effectiveBalance} Kredi) pou pibliye kounye a. Ou ka gade fil aktyalite a sèlman oswa rechaje bous kredi w la.
+                  </span>
+                </div>
+                {onGoToFeed && (
+                  <button
+                    type="button"
+                    onClick={onGoToFeed}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shrink-0"
+                  >
+                    <Newspaper className="w-3.5 h-3.5" />
+                    <span>Gade Fil Aktyalite</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Kredi Disponib</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-amber-500 mt-0.5">
+                  {isSuperAdmin ? 'Ilimite' : `${effectiveBalance} Kredi`}
+                </div>
+                {!isSuperAdmin && minPublishCost > 0 && (
+                  <div className="text-[10px] font-mono text-slate-400">
+                    ≈ {Math.floor(effectiveBalance / minPublishCost)} piblikasyon disponib
+                  </div>
+                )}
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Kredi Achte</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-emerald-500 mt-0.5">
+                  {(creatorWallet?.totalCreditsPurchased || 0).toLocaleString()}
                 </div>
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Followers / Subscribers
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={activeDraft.followersCount}
-                  onChange={(e) =>
-                    updateDraftField(selectedPlatform, 'followersCount', Number(e.target.value) || 0)
-                  }
-                  className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Kredi Itilize</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                  {(creatorWallet?.totalCreditsSpent || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Pri Aksyon Yo</div>
+                <div className="text-[11px] font-mono text-slate-700 dark:text-slate-300 mt-1 space-y-0.5">
+                  <div>Pòs/INFLU: {costs?.publishPost ?? 3} kr</div>
+                  <div>Live: {costs?.startLive ?? 5} kr · Turbo: {costs?.autoPromote ?? 4} kr</div>
+                </div>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Network Bio / Default Signature
-              </label>
-              <textarea
-                rows={2}
-                value={activeDraft.networkBio}
-                onChange={(e) =>
-                  updateDraftField(selectedPlatform, 'networkBio', e.target.value)
-                }
-                placeholder="Bio or tagline specific to this social network..."
-                className="w-full px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            {(creatorWallet?.creditTransactions?.length || 0) > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Istwa Bous Kredi ({creatorWallet?.creditTransactions?.length})
+                </div>
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {creatorWallet?.creditTransactions?.slice(0, 10).map((ctx) => (
+                    <div
+                      key={ctx.id}
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 truncate text-slate-700 dark:text-slate-300">
+                        <span className="font-semibold text-slate-900 dark:text-white">{ctx.note || ctx.actionKey}</span>
+                        {ctx.paymentMethod ? ` · ${ctx.paymentMethod}` : ''}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 font-mono">
+                        <span className={ctx.creditsDelta >= 0 ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
+                          {ctx.creditsDelta >= 0 ? `+${ctx.creditsDelta}` : ctx.creditsDelta} kr
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded ${
+                            ctx.status === 'completed'
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : ctx.status === 'rejected'
+                                ? 'bg-rose-500/15 text-rose-500'
+                                : 'bg-amber-500/15 text-amber-500'
+                          }`}
+                        >
+                          {ctx.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Real Cash Creator Wallet (Tips, Paid Content Sales & Withdrawals) */}
+      <div className="bg-white dark:bg-[#131A26] border border-emerald-500/30 rounded-xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-emerald-500" />
+              <span>Bous Lajan Reyèl Mwen (Tips, Konteni Peye &amp; Retrè)</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Ou touche{' '}
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                {creatorWallet?.creatorSharePercent ?? 80}%
+              </span>{' '}
+              nan chak tip oswa deblokaj konteni peye fanatik ou yo peye ak Tranzak, MonCash oswa NatCash.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loadingWallet}
+            onClick={loadCreatorWallet}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingWallet ? 'animate-spin' : ''}`} />
+            <span>Aktyalize</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Disponib pou Retire</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {(creatorWallet?.availableBalanceHtg || 0).toLocaleString()} HTG
+            </div>
+            <div className="text-[10px] font-mono text-slate-400">
+              ≈ ${(creatorWallet?.availableBalanceUsd || 0).toFixed(2)} USD
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Retrè Annatant</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-amber-500 mt-0.5">
+              {(creatorWallet?.pendingWithdrawalHtg || 0).toLocaleString()} HTG
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Ou Fè</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {(creatorWallet?.totalEarnedHtg || 0).toLocaleString()} HTG
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Deja Retire</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-indigo-500 mt-0.5">
+              {(creatorWallet?.totalWithdrawnHtg || 0).toLocaleString()} HTG
+            </div>
+          </div>
+        </div>
+
+        {walletNotice && (
+          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-600 dark:text-emerald-300">
+            {walletNotice}
+          </div>
+        )}
+        {walletError && (
+          <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400">
+            {walletError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <form
+            onSubmit={handleSavePayoutAccount}
+            className="p-4 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 space-y-3"
+          >
+            <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Coins className="w-4 h-4 text-emerald-500" />
+              <span>Konfigire Kont Peman Ou (MonCash / NatCash / Tranzak)</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select
+                value={payoutMethod}
+                onChange={(e) => setPayoutMethod(e.target.value as 'MonCash' | 'NatCash' | 'Tranzak')}
+                className="px-2.5 py-2 text-xs rounded-lg bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+              >
+                <option value="MonCash">MonCash</option>
+                <option value="NatCash">NatCash</option>
+                <option value="Tranzak">Tranzak</option>
+              </select>
+              <input
+                type="text"
+                required
+                value={payoutAccount}
+                onChange={(e) => setPayoutAccount(e.target.value)}
+                placeholder="+509... oswa ID Tranzak"
+                className="sm:col-span-2 px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
               />
             </div>
+            <button
+              type="submit"
+              disabled={savingPayoutAccount}
+              className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold"
+            >
+              {savingPayoutAccount ? 'Ap Sove...' : 'Anrejistre Nimewo Peman'}
+            </button>
+          </form>
 
-            {networkNotice && (
-              <div className="px-3.5 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>{networkNotice}</span>
-              </div>
-            )}
-            {networkError && (
-              <div className="px-3.5 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-500">
-                {networkError}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Status: {activeAccount?.connected ? 'Connected & Ready' : 'Not Connected'}
+          <form
+            onSubmit={handleRequestWithdrawal}
+            className="p-4 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 space-y-3"
+          >
+            <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ArrowUpRight className="w-4 h-4 text-indigo-500" />
+              <span>
+                Mande Retrè Reyèl (Min {creatorWallet?.minWithdrawalHtg || 250} HTG)
               </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={creatorWallet?.minWithdrawalHtg || 250}
+                max={Math.max(creatorWallet?.minWithdrawalHtg || 250, creatorWallet?.availableBalanceHtg || 250)}
+                value={withdrawAmount}
+                onChange={(e) => setWithdrawAmount(e.target.value)}
+                className="flex-1 px-3 py-2 text-xs font-mono rounded-lg bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+              />
               <button
                 type="submit"
-                disabled={savingNetwork}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                disabled={
+                  requestingWithdraw ||
+                  (creatorWallet?.availableBalanceHtg || 0) < (creatorWallet?.minWithdrawalHtg || 250)
+                }
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap"
               >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>{savingNetwork ? 'Linking...' : t.saveNetworkBridgeBtn}</span>
+                {requestingWithdraw ? 'Ap Voye...' : 'Retire Lajan Reyèl'}
               </button>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Peman yo voye dirèkteman sou {payoutMethod} ({payoutAccount || 'konfigire nimewo w'}) apre verifikasyon.
+            </p>
           </form>
         </div>
+
+        {(creatorWallet?.transactions?.length || 0) > 0 && (
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Dènye Revni Konteni ({creatorWallet?.transactions.length})
+            </div>
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              {creatorWallet?.transactions.slice(0, 10).map((tx) => (
+                <div
+                  key={tx.id}
+                  className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {tx.txType === 'unlock' ? 'Deblokaj' : tx.txType === 'boost' ? 'Boust' : 'Tip'}
+                    </span>{' '}
+                    <span className="text-slate-500 dark:text-slate-400 truncate">
+                      · {tx.postTitle || tx.postId} ({tx.paymentMethod})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 font-mono">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                      +{tx.creatorShareHtg.toLocaleString()} HTG
+                    </span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded ${
+                        tx.status === 'completed'
+                          ? 'bg-emerald-500/15 text-emerald-500'
+                          : tx.status === 'rejected'
+                            ? 'bg-rose-500/15 text-rose-500'
+                            : 'bg-amber-500/15 text-amber-500'
+                      }`}
+                    >
+                      {tx.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(creatorWallet?.withdrawals?.length || 0) > 0 && (
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Istwa Demand Retrè ({creatorWallet?.withdrawals.length})
+            </div>
+            <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              {creatorWallet?.withdrawals.map((wd) => (
+                <div
+                  key={wd.id}
+                  className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                      {wd.amountHtg.toLocaleString()} HTG
+                    </span>{' '}
+                    <span className="text-slate-500 dark:text-slate-400">
+                      via {wd.payoutMethod} ({wd.payoutAccount})
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                      wd.status === 'paid'
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : wd.status === 'rejected'
+                          ? 'bg-rose-500/15 text-rose-500'
+                          : 'bg-amber-500/15 text-amber-500'
+                    }`}
+                  >
+                    {wd.status === 'paid'
+                      ? `Peye (${wd.payoutReference})`
+                      : wd.status === 'rejected'
+                        ? 'Refize'
+                        : 'Annatant'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

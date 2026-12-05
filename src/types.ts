@@ -27,7 +27,7 @@ export type PlatformPublishStatus =
   | 'failed'
   | 'scheduled'
   | 'deleted';
-export type SubscriptionPlanId = 'none' | 'starter_500' | 'pro_1000';
+export type SubscriptionPlanId = 'none' | 'christmas_apk' | 'starter_500' | 'pro_1000';
 export type SubscriptionStatus = 'inactive' | 'active' | 'pending' | 'suspended';
 
 export interface CustomNetworkDefinition {
@@ -61,6 +61,8 @@ export interface PromotionCampaignRecord {
   status: 'active' | 'completed';
   boostReach: number;
   boostClicks: number;
+  influPostId?: string | null;
+  turboSpeedMs?: number;
   createdAt: string;
 }
 
@@ -77,38 +79,59 @@ export interface PlanDefinition {
   includesLive: boolean;
   includesAutoPromote: boolean;
   includesCustomNetworks: boolean;
+  includesInfluNetwork?: boolean;
+  requiresApkShare?: boolean;
 }
 
 export const PLAN_CATALOG: Record<Exclude<SubscriptionPlanId, 'none'>, PlanDefinition> = {
+  christmas_apk: {
+    id: 'christmas_apk',
+    name: 'Plan Nwèl Gratis (Desanm)',
+    priceHtg: 0,
+    priceHtDollars: 0,
+    priceUsd: 0,
+    intervalLabel: '0 Gdes · Gratis pou Nwèl',
+    badge: 'Desanm · Pataje APK',
+    description:
+      'Gratis pou sezon Nwèl la! Pataje APK INFLU a ak lòt moun pou w pibliye sou Rezo INFLU, parèt sou Google, epi pwomouvwa sou fil aktyalite Facebook & rezo piblik pandan Mòd Nwèl la.',
+    allowedPlatforms: [],
+    includesLive: false,
+    includesAutoPromote: true,
+    includesCustomNetworks: false,
+    includesInfluNetwork: true,
+    requiresApkShare: true,
+  },
   starter_500: {
     id: 'starter_500',
     name: 'Plan Essentiel',
-    priceHtg: 500,
-    priceHtDollars: 100,
-    priceUsd: 0.71,
-    intervalLabel: '500 Gdes / mwa',
-    badge: 'Piblikasyon Sèlman',
-    description:
-      'Piblikasyon konteni sèlman (Tèks, Foto, Videyo) sou YouTube, X (Twitter), ak Twitch. San Live ni Pwomosyon otomatik.',
-    allowedPlatforms: ['youtube', 'x', 'twitch'],
-    includesLive: false,
-    includesAutoPromote: false,
-    includesCustomNetworks: false,
-  },
-  pro_1000: {
-    id: 'pro_1000',
-    name: 'Plan Pro Full Access',
     priceHtg: 1000,
     priceHtDollars: 200,
     priceUsd: 1.43,
     intervalLabel: '1,000 Gdes / mwa',
+    badge: 'Piblikasyon Sèlman',
+    description:
+      'Piblikasyon konteni sèlman (Tèks, Foto, Videyo) sou YouTube, X (Twitter), ak Twitch + Rezo INFLU. San Live ni Pwomosyon otomatik.',
+    allowedPlatforms: ['youtube', 'x', 'twitch'],
+    includesLive: false,
+    includesAutoPromote: false,
+    includesCustomNetworks: false,
+    includesInfluNetwork: true,
+  },
+  pro_1000: {
+    id: 'pro_1000',
+    name: 'Plan Pro Full Access',
+    priceHtg: 2000,
+    priceHtDollars: 400,
+    priceUsd: 2.86,
+    intervalLabel: '2,000 Gdes / mwa',
     badge: 'Full Access · VIP',
     description:
-      'Foul aksè: tout 8+ rezo yo (ak nouvo rezo admin ajoute), diffizyon Live milti-platfòm, ak pwomosyon otomatik konteni & difizyon.',
+      'Foul aksè: tout 8+ rezo yo (ak nouvo rezo admin ajoute), difizyon Live milti-platfòm, Rezo INFLU, ak pwomosyon otomatik (tout sèvis yo ap disponib biento apre Nwèl).',
     allowedPlatforms: ['instagram', 'tiktok', 'youtube', 'facebook', 'x', 'linkedin', 'twitch', 'pinterest'],
     includesLive: true,
     includesAutoPromote: true,
     includesCustomNetworks: true,
+    includesInfluNetwork: true,
   },
 };
 
@@ -143,6 +166,7 @@ export interface UserProfile {
   subscriptionPlan: SubscriptionPlanId;
   subscriptionStatus: SubscriptionStatus;
   subscriptionExpiresAt: string | null;
+  apkShareCount?: number;
   accountStatus: 'active' | 'suspended';
   createdAt: string;
 }
@@ -202,20 +226,271 @@ export interface InfluNetworkPost {
   subscribersGained: number;
   revenueHtg: number;
   revenueUsd: number;
+  priceHtg?: number;
+  isLocked?: boolean;
+  hasUnlocked?: boolean;
+  isBoosted?: boolean;
+  boostedUntil?: string | null;
+  boostBudgetHtg?: number;
+  tipsCount?: number;
+  unlocksCount?: number;
+  realRevenueHtg?: number;
   status: 'published' | 'hidden';
   likedByMe?: boolean;
   resharedByMe?: boolean;
+  isAnonymous?: boolean;
+  isMine?: boolean;
+  canMessageAuthor?: boolean;
   publicUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
 
+export type ContentMonetizationTxType = 'tip' | 'unlock' | 'boost';
+
+export interface ContentTransactionRecord {
+  id: string;
+  postId: string;
+  postTitle: string;
+  buyerUserId: string | null;
+  buyerName: string;
+  creatorUserId: string;
+  creatorName?: string;
+  txType: ContentMonetizationTxType;
+  grossAmountHtg: number;
+  creatorShareHtg: number;
+  platformFeeHtg: number;
+  paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash';
+  provider: 'tranzak_api' | 'moncash_api' | 'manual';
+  referenceCode: string;
+  payerPhone: string;
+  orderId: string;
+  transactionId: string;
+  status: 'pending' | 'completed' | 'rejected';
+  note: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface CreatorWithdrawalRecord {
+  id: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  amountHtg: number;
+  payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak';
+  payoutAccount: string;
+  status: 'pending' | 'paid' | 'rejected';
+  payoutReference: string;
+  adminNote: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export type CreditActionKey =
+  | 'pack_topup'
+  | 'share_app_reward'
+  | 'publish_post'
+  | 'publish_influ'
+  | 'start_live'
+  | 'auto_promote'
+  | 'ad_request'
+  | 'admin_adjust';
+
+export interface CreditActionCosts {
+  publishPost: number;
+  publishInflu: number;
+  startLive: number;
+  autoPromote: number;
+  adRequest: number;
+}
+
+export interface CreditPricingConfig {
+  packPriceHtg: number;
+  packCredits: number;
+  creatorCosts: CreditActionCosts;
+  otherAdminCosts: CreditActionCosts;
+}
+
+export interface CreditTransactionRecord {
+  id: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  userRole?: UserRole;
+  actionKey: CreditActionKey;
+  creditsDelta: number;
+  balanceAfter: number;
+  amountHtg: number;
+  paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash' | 'System';
+  provider: 'tranzak_api' | 'moncash_api' | 'manual' | 'system';
+  referenceCode: string;
+  payerPhone: string;
+  orderId: string;
+  transactionId: string;
+  status: 'pending' | 'completed' | 'rejected';
+  note: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface CreatorWalletSummary {
+  userId: string;
+  isExemptSuperAdmin?: boolean;
+  creditsBalance: number;
+  totalCreditsPurchased: number;
+  totalCreditsSpent: number;
+  creditPricing: CreditPricingConfig;
+  creditTransactions: CreditTransactionRecord[];
+  creatorSharePercent: number;
+  minWithdrawalHtg: number;
+  payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak';
+  payoutAccount: string;
+  availableBalanceHtg: number;
+  availableBalanceUsd: number;
+  pendingWithdrawalHtg: number;
+  totalEarnedHtg: number;
+  totalWithdrawnHtg: number;
+  transactions: ContentTransactionRecord[];
+  withdrawals: CreatorWithdrawalRecord[];
+  updatedAt: string;
+}
+
+export type InfluSafetyCategory = 'violence' | 'harassment' | 'blackmail' | 'bad_content';
+
+export interface InfluDmMessage {
+  id: string;
+  threadId: string;
+  senderAlias: string;
+  isMine: boolean;
+  body: string;
+  createdAt: string;
+}
+
+export interface InfluDmThread {
+  id: string;
+  postId: string | null;
+  postTitle: string;
+  peerAlias: string;
+  myAlias: string;
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+  createdAt: string;
+}
+
+export interface InfluDmRecipient {
+  userId: string;
+  alias: string;
+  samePeriphery: boolean;
+  isOnline: boolean;
+  lastActiveAt: string;
+  existingThreadId: string | null;
+}
+
+export interface InfluSafetyIncident {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  surface: 'post' | 'comment' | 'dm';
+  category: InfluSafetyCategory;
+  matchedTerms: string[];
+  excerpt: string;
+  actionTaken: 'blocked' | 'auto_restricted';
+  createdAt: string;
+}
+
+export interface InfluAbuseReport {
+  id: string;
+  reporterUserId: string;
+  reporterEmail: string;
+  targetType: 'post' | 'comment' | 'dm_thread' | 'dm_message';
+  targetId: string;
+  targetUserId: string | null;
+  targetUserEmail: string;
+  reason: InfluSafetyCategory;
+  details: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  reviewedBy: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
 export interface InfluMonetizationRates {
+  perPostHtg: number;
   perViewHtg: number;
   perLikeHtg: number;
   perShareHtg: number;
   perSubscribeHtg: number;
   htgPerUsd: number;
+}
+
+export interface AdPlacement {
+  id: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  targetUrl: string;
+  imageUrl: string;
+  videoUrl: string;
+  sponsorName: string;
+  placement: 'all' | 'dashboard' | 'feed' | 'public_feed';
+  active: boolean;
+  impressions: number;
+  clicks: number;
+  createdAt: string;
+}
+
+export type AdRequestStatus = 'pending' | 'under_review' | 'approved' | 'rejected';
+
+export interface AdCampaignRequest {
+  id: string;
+  userId: string | null;
+  advertiserName: string;
+  contactEmail: string;
+  contactPhone: string;
+  companyWebsite: string;
+  mediaType: 'video' | 'image' | 'both';
+  desiredPlacement: 'all' | 'dashboard' | 'feed' | 'public_feed';
+  durationDays: number;
+  proposedBudgetHtg: number;
+  targetUrl: string;
+  mediaUrl: string;
+  campaignSummary: string;
+  acceptedTermsCount: number;
+  acceptedTermsVersion: string;
+  signatureName: string;
+  status: AdRequestStatus;
+  adminNote: string;
+  reviewedBy: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChristmasPromoConfig {
+  christmasPromoEnabled: boolean;
+  apkDownloadUrl: string;
+  apkShareUrl: string;
+  ayrshareFutureMode: boolean;
+}
+
+export interface RealCashMonetizationBreakdown {
+  totalRealRevenueHtg: number;
+  totalRealRevenueUsd: number;
+  tipsRevenueHtg: number;
+  unlocksRevenueHtg: number;
+  boostsRevenueHtg: number;
+  subscriptionsRevenueHtg: number;
+  platformCommissionHtg: number;
+  creatorShareOwedHtg: number;
+  pendingContentPaymentsCount: number;
+  pendingCreatorWithdrawalsCount: number;
+  creatorSharePercent: number;
+  adsensePublisherId: string;
 }
 
 export interface InfluMonetizationSummary {
@@ -228,8 +503,44 @@ export interface InfluMonetizationSummary {
   totalReshares: number;
   totalSubscribers: number;
   totalNetworkPosts: number;
+  totalAdImpressions?: number;
+  totalAdClicks?: number;
+  realCashSummary?: RealCashMonetizationBreakdown;
   rates: InfluMonetizationRates;
   posts: InfluNetworkPost[];
+}
+
+export const KRYPTINFLU_HTG_RATE = 50; // 1 Kryptinflu (KRI) = 50 HTG
+
+export interface KryptinfluLedgerEntry {
+  id: string;
+  txType: 'claim_deposit' | 'payout_withdrawal';
+  amountHtg: number;
+  amountKri: number;
+  rateHtgPerKri: number;
+  payoutMethod: string;
+  payoutAccount: string;
+  status: 'completed' | 'pending_payout' | 'settled' | 'cancelled';
+  note: string;
+  createdAt: string;
+}
+
+export interface KryptinfluWalletSummary {
+  walletAddress: string;
+  balanceKri: number;
+  balanceHtgValue: number;
+  balanceUsdValue: number;
+  rateHtgPerKri: number;
+  networkRevenueHtg: number;
+  subscriptionRevenueHtg: number;
+  totalGrossEarnedHtg: number;
+  totalDepositedHtg: number;
+  totalWithdrawnKri: number;
+  claimableHtg: number;
+  claimableKri: number;
+  payoutReady: boolean;
+  ledger: KryptinfluLedgerEntry[];
+  updatedAt: string;
 }
 
 export interface ConnectedAccount {
@@ -514,6 +825,8 @@ export interface PaymentConfig {
   tranzakCurrency: 'HTG' | 'USD';
   tranzakApiConfigured: boolean;
   tranzakWebhookConfigured: boolean;
+  creatorSharePercent?: number;
+  adsensePublisherId?: string;
 }
 
 export interface PlanPaymentRecord {
@@ -545,7 +858,7 @@ export interface AdminAuditLogItem {
 }
 
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'promo';
-export type NotificationAudience = 'all' | 'pro_1000' | 'starter_500' | 'user';
+export type NotificationAudience = 'all' | 'christmas_apk' | 'pro_1000' | 'starter_500' | 'user';
 
 export interface AppNotification {
   id: string;
@@ -586,10 +899,34 @@ export interface MasterAppControls {
   autoPromoteGlobalEnabled: boolean;
 }
 
+export interface AiCoachSource {
+  title: string;
+  link: string;
+  snippet?: string;
+}
+
 export interface AiCoachMessage {
   role: 'user' | 'assistant';
   text: string;
   createdAt: string;
+  sources?: AiCoachSource[];
+}
+
+export type SerpResearchEngine = 'google' | 'youtube' | 'google_trends' | 'google_news';
+
+export interface SerpResearchItem {
+  title: string;
+  link: string;
+  snippet: string;
+  source?: string;
+  date?: string;
+}
+
+export interface SerpResearchResponse {
+  query: string;
+  engine: SerpResearchEngine;
+  results: SerpResearchItem[];
+  relatedSearches: string[];
 }
 
 export interface AdminOverviewData {
@@ -599,6 +936,7 @@ export interface AdminOverviewData {
     publishedPosts: number;
     connectedAccountsCount: number;
     liveStreamsCount: number;
+    activeChristmasCount?: number;
     activeStarterCount: number;
     activeProCount: number;
     monthlyRevenueHtg: number;
@@ -610,6 +948,9 @@ export interface AdminOverviewData {
     influNetworkPostsCount?: number;
     influSubscribersCount?: number;
     influRevenueHtg?: number;
+    adsCount?: number;
+    adClicksCount?: number;
+    pendingAdRequestsCount?: number;
   };
   users: Array<{
     id: string;
@@ -625,6 +966,7 @@ export interface AdminOverviewData {
     subscriptionPlan: SubscriptionPlanId;
     subscriptionStatus: SubscriptionStatus;
     accountStatus: 'active' | 'suspended';
+    creditsBalance?: number;
     connectedCount: number;
     postsCount: number;
     createdAt: string;
@@ -645,6 +987,8 @@ export interface AdminOverviewData {
   }>;
   payments: PlanPaymentRecord[];
   paymentConfig?: PaymentConfig;
+  creditPricing?: CreditPricingConfig;
+  creditTransactions?: CreditTransactionRecord[];
   liveSessions: Array<{
     id: string;
     userId: string;
@@ -673,7 +1017,123 @@ export interface AdminOverviewData {
     bing: string;
   };
   influMonetization?: InfluMonetizationSummary;
+  kryptinfluWallet?: KryptinfluWalletSummary;
+  contentTransactions?: ContentTransactionRecord[];
+  creatorWithdrawals?: CreatorWithdrawalRecord[];
+  influSafetyIncidents?: InfluSafetyIncident[];
+  influAbuseReports?: InfluAbuseReport[];
+  visitorsOverview?: {
+    totalVisits: number;
+    uniqueVisitorsCount: number;
+    registeredVisitorsCount: number;
+    publicVisitorsCount: number;
+    onlineLast15MinCount: number;
+    visitors: AdminVisitorRecord[];
+  };
+  ads?: AdPlacement[];
+  adRequests?: AdCampaignRequest[];
+  christmasConfig?: ChristmasPromoConfig;
+  domainConfig?: CustomDomainConfig;
+  platformActivity?: PlatformActivityItem[];
+  recoverySummary?: DataRecoverySummary;
   appUrl?: string;
+  canonicalDomainUrl?: string;
+}
+
+export interface CustomDomainConfig {
+  domain: string;
+  httpsEnabled: boolean;
+  canonicalUrl: string;
+  forceCanonicalShareLinks: boolean;
+}
+
+export interface LiveChatMessageItem {
+  id: string;
+  liveStreamId: string;
+  platform: SocialPlatform | 'host' | 'influ';
+  author: string;
+  message: string;
+  timestamp: string;
+  source?: 'influ_live_chat' | 'facebook_graph_api';
+}
+
+export type PlatformActivityCategory =
+  | 'user'
+  | 'influ_post'
+  | 'social_post'
+  | 'visit'
+  | 'engagement'
+  | 'share'
+  | 'notification'
+  | 'safety'
+  | 'ad'
+  | 'payment'
+  | 'live'
+  | 'admin';
+
+export interface PlatformActivityItem {
+  id: string;
+  category: PlatformActivityCategory;
+  title: string;
+  detail: string;
+  actor: string;
+  targetId?: string;
+  createdAt: string;
+}
+
+export interface MissingMediaFileAudit {
+  sourceTable: 'influ_network_posts' | 'posts' | 'ad_placements';
+  recordId: string;
+  ownerName: string;
+  mediaPath: string;
+  originalName: string;
+  createdAt: string;
+}
+
+export interface DataRecoverySummary {
+  dbSizeBytes: number;
+  walSizeBytes: number;
+  latestSnapshotAt: string | null;
+  latestSnapshotFilename: string | null;
+  snapshotsCount: number;
+  tableCounts: {
+    users: number;
+    influPosts: number;
+    socialPosts: number;
+    visits: number;
+    followers: number;
+    reactions: number;
+    comments: number;
+    shareChallenges: number;
+    notifications: number;
+    auditLogs: number;
+    ads: number;
+    adRequests: number;
+    liveStreams: number;
+    payments: number;
+    dmThreads: number;
+    dmMessages: number;
+  };
+  missingMediaFiles: MissingMediaFileAudit[];
+}
+
+export interface AdminVisitorRecord {
+  visitorKey: string;
+  anonymousId: string;
+  visitorType: 'registered' | 'public';
+  userId?: string;
+  displayName?: string;
+  email?: string;
+  handle?: string;
+  role?: UserRole;
+  isOnline: boolean;
+  visitsCount: number;
+  postsViewedCount: number;
+  lastPostId?: string | null;
+  lastPostTitle?: string;
+  lastReferrer?: string;
+  firstVisitAt: string;
+  lastSeenAt: string;
 }
 
 export interface EmailDiscoveryItem {

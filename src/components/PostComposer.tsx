@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Coins,
   Crown,
   ExternalLink,
   FileText,
@@ -13,6 +14,7 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  Newspaper,
   Radio,
   Rocket,
   Save,
@@ -29,17 +31,20 @@ import { api, PublishResultItem } from '../lib/api';
 import {
   ConnectedAccount,
   CONTENT_CATEGORIES,
+  CreditPricingConfig,
   CustomNetworkDefinition,
   PostContentCategory,
   PostFormat,
   PostRecord,
   PromotionCampaignRecord,
   SocialPlatform,
+  SubscriptionPlanId,
   UserProfile,
 } from '../types';
 import { CURRENCY_CONVERSION_NOTE, formatMultiCurrency } from '../utils/currency';
 import { resolveChannelUrl } from '../utils/channelUrl';
 import {
+  canPromoteOnInfluOrFeed,
   canUseLiveAndPromote,
   ComposerContentMode,
   CONTENT_MODE_META,
@@ -47,6 +52,7 @@ import {
   getCompatiblePlatformsForMode,
   getPlatformSpecSafe,
   getUserAllowedPlatforms,
+  isChristmasPlanActive,
 } from '../utils/planAccess';
 import { LiveStudio } from './LiveStudio';
 import { MediaThumb } from './MediaThumb';
@@ -61,12 +67,17 @@ interface PostComposerProps {
   customNetworks?: CustomNetworkDefinition[];
   disabledPlatforms?: SocialPlatform[];
   workspaceStatus?: WorkspaceStatusMode;
+  creditsBalance?: number;
+  creditPricing?: CreditPricingConfig | null;
+  onCreditsBalanceChange?: (newBalance: number) => void;
+  onOpenCreditTopup?: () => void;
+  onNavigateFeed?: () => void;
   draftToLoad: PostRecord | null;
   onClearDraftLoad: () => void;
   onPostCreated: (post: PostRecord) => void;
   onPromotionCreated?: (campaign: PromotionCampaignRecord) => void;
   onNavigateAccounts: () => void;
-  onOpenPlanModal?: (highlight?: 'starter_500' | 'pro_1000') => void;
+  onOpenPlanModal?: (highlight?: Exclude<SubscriptionPlanId, 'none'>) => void;
   onUserUpdated?: (user: UserProfile) => void;
   onInfluPublished?: () => void;
 }
@@ -80,6 +91,11 @@ export const PostComposer: React.FC<PostComposerProps> = ({
   customNetworks = [],
   disabledPlatforms = [],
   workspaceStatus = 'creator',
+  creditsBalance = 0,
+  creditPricing,
+  onCreditsBalanceChange,
+  onOpenCreditTopup,
+  onNavigateFeed,
   draftToLoad,
   onClearDraftLoad,
   onPostCreated,
@@ -106,17 +122,42 @@ export const PostComposer: React.FC<PostComposerProps> = ({
     contentMode === 'live' ? 'live' : contentMode === 'video' ? 'video' : 'text_image';
 
   const isVisitor = workspaceStatus === 'visitor';
-  const canAutoPromote = canUseLiveAndPromote(user);
+  const isSuperAdmin = user.role === 'super_admin';
+  const isAdminUser = user.role === 'super_admin' || user.role === 'admin';
+  const networksLockedForChristmas = !isAdminUser;
+  const christmasActive = isChristmasPlanActive(user);
+  const canAutoPromote = canUseLiveAndPromote(user) || canPromoteOnInfluOrFeed(user);
+  const roleCosts =
+    user.role === 'admin' ? creditPricing?.otherAdminCosts : creditPricing?.creatorCosts;
+  const basePublishCost = roleCosts?.publishPost ?? 3;
+  const influCost = roleCosts?.publishInflu ?? 3;
+  const promoCost = roleCosts?.autoPromote ?? 4;
   const [autoPromote, setAutoPromote] = useState<boolean>(canAutoPromote);
-  const hasInfluAccess = user.role === 'super_admin' || Boolean(user.canPublishToInflu);
-  const [publishToInflu, setPublishToInflu] = useState<boolean>(user.role === 'super_admin');
+  const hasInfluAccess =
+    isAdminUser || Boolean(user.canPublishToInflu) || christmasActive;
+  const [publishToInflu, setPublishToInflu] = useState<boolean>(
+    isAdminUser || christmasActive
+  );
   const [requestingAdmission, setRequestingAdmission] = useState(false);
   const [admissionReason, setAdmissionReason] = useState('');
   const [admissionNotice, setAdmissionNotice] = useState<string | null>(null);
+  const [publicFeedShareUrls, setPublicFeedShareUrls] = useState<{
+    facebookFeed: string;
+    xFeed: string;
+    linkedinFeed: string;
+    whatsapp: string;
+  } | null>(null);
+  const [publishedInfluUrl, setPublishedInfluUrl] = useState<string | null>(null);
 
   React.useEffect(() => {
     setAutoPromote(canAutoPromote);
   }, [canAutoPromote]);
+
+  React.useEffect(() => {
+    if (christmasActive || isAdminUser) {
+      setPublishToInflu(true);
+    }
+  }, [christmasActive, isAdminUser]);
 
   const allAvailablePlatforms = useMemo(
     () => getAllAvailablePlatforms(customNetworks),
@@ -227,6 +268,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
   }, [draftToLoad, allowedPlatforms, customNetworks, onClearDraftLoad]);
 
   const togglePlatform = (platform: SocialPlatform) => {
+    if (networksLockedForChristmas) return;
     if (!allowedPlatforms.includes(platform)) {
       onOpenPlanModal?.(user.subscriptionPlan === 'starter_500' ? 'pro_1000' : 'starter_500');
       return;
@@ -238,6 +280,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
   };
 
   const handleSelectAll = () => {
+    if (networksLockedForChristmas) return;
     if (selectedPlatforms.length === eligiblePlatforms.length) {
       setSelectedPlatforms([]);
     } else {
@@ -324,13 +367,22 @@ export const PostComposer: React.FC<PostComposerProps> = ({
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman). Chanje estati sou Creator pou pibliye oswa sove.');
       return;
     }
-    const activeTargets = selectedPlatforms.filter((p) => eligiblePlatforms.includes(p));
+    const activeTargets = networksLockedForChristmas
+      ? []
+      : selectedPlatforms.filter((p) => eligiblePlatforms.includes(p));
     const willPublishToInflu = hasInfluAccess && publishToInflu && action === 'publish';
 
-    if (allowedPlatforms.length === 0 && action !== 'draft' && !willPublishToInflu) {
-      onOpenPlanModal?.('starter_500');
+    if (networksLockedForChristmas && action !== 'draft' && !willPublishToInflu) {
       setErrorMsg(
-        `Chwazi yon plan (${formatMultiCurrency(500).fullText} oswa ${formatMultiCurrency(1000).fullText}) anvan ou pibliye.`
+        'Bouton rezo dirèk yo fèmen nan Mòd Nwèl la. Aktive "Pibliye sou Rezo INFLU" anba a oswa sove bouyon — tout sèvis yo ap disponib biento.'
+      );
+      return;
+    }
+
+    if (allowedPlatforms.length === 0 && action !== 'draft' && !willPublishToInflu) {
+      onOpenPlanModal?.('christmas_apk');
+      setErrorMsg(
+        `Debloke Plan Nwèl Gratis ($0.00 USD) lè w pataje APK a oswa chwazi ${formatMultiCurrency(1000).gdesText} / ${formatMultiCurrency(2000).gdesText} anvan ou pibliye.`
       );
       return;
     }
@@ -369,6 +421,8 @@ export const PostComposer: React.FC<PostComposerProps> = ({
         };
       }
       setPublishedPromotion(null);
+      setPublicFeedShareUrls(null);
+      setPublishedInfluUrl(null);
       setPlatformProgress(initialProgress);
       setPublishPhase('uploading');
       setPublishModalOpen(true);
@@ -382,7 +436,15 @@ export const PostComposer: React.FC<PostComposerProps> = ({
             ? [thumbnailUrl]
             : mediaUrls;
 
-      const { post, results, promotionCampaign, influNetworkPost } = await api.createPost({
+      const {
+        post,
+        results,
+        promotionCampaign,
+        influNetworkPost,
+        influMagneticUrl,
+        publicFeedShareUrls: feedShareUrls,
+        creditsBalance: nextCredits,
+      } = await api.createPost({
         format,
         contentMode,
         contentCategory,
@@ -401,6 +463,13 @@ export const PostComposer: React.FC<PostComposerProps> = ({
       if (promotionCampaign) {
         setPublishedPromotion(promotionCampaign);
         onPromotionCreated?.(promotionCampaign);
+      }
+
+      if (feedShareUrls) {
+        setPublicFeedShareUrls(feedShareUrls);
+      }
+      if (influMagneticUrl) {
+        setPublishedInfluUrl(influMagneticUrl);
       }
 
       if (influNetworkPost) {
@@ -433,6 +502,10 @@ export const PostComposer: React.FC<PostComposerProps> = ({
         setPublishPhase('done');
       }
 
+      if (typeof nextCredits === 'number') {
+        onCreditsBalanceChange?.(nextCredits);
+      }
+
       onPostCreated(post);
 
       if (action !== 'publish') {
@@ -446,6 +519,9 @@ export const PostComposer: React.FC<PostComposerProps> = ({
     } catch (err: any) {
       if (action === 'publish') {
         setPublishModalOpen(false);
+      }
+      if (typeof err?.balanceCredits === 'number') {
+        onCreditsBalanceChange?.(err.balanceCredits);
       }
       setErrorMsg(err.message);
     }
@@ -471,23 +547,77 @@ export const PostComposer: React.FC<PostComposerProps> = ({
     }
   };
 
-  const activeSelected = selectedPlatforms.filter((p) => eligiblePlatforms.includes(p));
+  const activeSelected = networksLockedForChristmas
+    ? []
+    : selectedPlatforms.filter((p) => eligiblePlatforms.includes(p));
   const xSelected = activeSelected.includes('x');
   const xOverLimit = xSelected && content.length > 280;
   const visibleAccounts = accounts.filter((a) => compatiblePlatforms.includes(a.platform));
   const hiddenCount = Math.max(0, allAvailablePlatforms.length - visibleAccounts.length);
+  const publishActionCost =
+    (activeSelected.length > 0 ? basePublishCost : influCost) +
+    (canAutoPromote && autoPromote ? promoCost : 0);
+  const scheduleActionCost = basePublishCost;
+  const insufficientForPublish = !isSuperAdmin && creditsBalance < publishActionCost;
+  const insufficientForSchedule = !isSuperAdmin && creditsBalance < scheduleActionCost;
 
   return (
     <div className="space-y-6">
+      {/* Credit Wallet Gate Banner for Creators & Other Admins */}
+      {!isSuperAdmin && (
+        <div
+          className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+            insufficientForPublish
+              ? 'bg-rose-500/10 border-rose-500/35 text-rose-700 dark:text-rose-200'
+              : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs">
+            <Coins className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold">
+                Bous Kredi: <span className="font-mono">{creditsBalance} Kredi</span> · Piblikasyon sa a koute{' '}
+                <span className="font-mono">{publishActionCost} Kredi</span>
+              </div>
+              <p className="text-[11px] opacity-90">
+                {insufficientForPublish
+                  ? `Ou pa gen kredi ase pou pibliye kounye a — ou ka sove bouyon oswa gade fil aktyalite a sèlman. (${creditPricing?.packPriceHtg ?? 50} Gdes = ${creditPricing?.packCredits ?? 10} Kredi)`
+                  : `${creditPricing?.packPriceHtg ?? 50} Gdes = ${creditPricing?.packCredits ?? 10} Kredi (${basePublishCost > 0 ? Math.floor((creditPricing?.packCredits ?? 10) / basePublishCost) : 3} piblikasyon).`}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onNavigateFeed && (
+              <button
+                type="button"
+                onClick={onNavigateFeed}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-[#0B0F17] text-slate-800 dark:text-slate-200 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Newspaper className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Gade Fil Aktyalite</span>
+              </button>
+            )}
+            {onOpenCreditTopup && (
+              <button
+                type="button"
+                onClick={onOpenCreditTopup}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Rechaje Kredi</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {/* Plan Warning Banner if user has no active plan */}
-      {allowedPlatforms.length === 0 && (
+      {allowedPlatforms.length === 0 && !christmasActive && (
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5 text-xs text-amber-700 dark:text-amber-300">
             <div className="flex items-center gap-2">
               <Crown className="w-4 h-4 shrink-0" />
               <span>
-                Chwazi yon plan abònman (<strong>{formatMultiCurrency(500).fullText}</strong> pou YouTube/X/Twitch piblikasyon sèlman oswa{' '}
-                <strong>{formatMultiCurrency(1000).fullText}</strong> pou Full Access + Live + Pwomosyon) pou w pibliye.
+                Pataje APK a pou <strong>Plan Nwèl Gratis ($0.00 USD)</strong> (Rezo INFLU + Google + Fil Aktyalite), oswa chwazi <strong>1,000 Gdes ($1.43 USD)</strong> / <strong>2,000 Gdes ($2.86 USD)</strong>.
               </span>
             </div>
             <div className="text-[11px] font-mono opacity-80 pl-6">{CURRENCY_CONVERSION_NOTE}</div>
@@ -495,12 +625,23 @@ export const PostComposer: React.FC<PostComposerProps> = ({
           {onOpenPlanModal && (
             <button
               type="button"
-              onClick={() => onOpenPlanModal('pro_1000')}
-              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+              onClick={() => onOpenPlanModal('christmas_apk')}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap transition-colors"
             >
-              Chwazi Plan
+              Plan Nwèl Gratis / Plan yo
             </button>
           )}
+        </div>
+      )}
+
+      {christmasActive && (
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="flex items-center gap-2">
+            <Globe className="w-4 h-4 shrink-0 text-emerald-500" />
+            <span>
+              <strong>Plan Nwèl Desanm Aktif ($0.00 USD):</strong> Piblikasyon ou yo ap parèt sou Rezo INFLU, Google ak fil aktyalite Facebook/rezo piblik yo. Bouton rezo dirèk yo fèmen nan Mòd Nwèl — tout sèvis yo ap disponib biento.
+            </span>
+          </div>
         </div>
       )}
 
@@ -552,8 +693,15 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Radio className="w-3.5 h-3.5" />
-            <span>{CONTENT_MODE_META.live.label}</span>
+            {networksLockedForChristmas ? (
+              <Lock className="w-3.5 h-3.5 text-rose-500" />
+            ) : (
+              <Radio className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {CONTENT_MODE_META.live.label}
+              {networksLockedForChristmas ? ' (Biento)' : ''}
+            </span>
           </button>
         </div>
 
@@ -594,14 +742,17 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {CONTENT_MODE_META[contentMode].description} — {t.targetNetworksDesc}
+                {networksLockedForChristmas
+                  ? 'Bouton rezo dirèk yo fèmen nan Mòd Nwèl · Tout sèvis yo ap disponib biento. Itilize Rezo INFLU anba a pou pibliye kounye a.'
+                  : `${CONTENT_MODE_META[contentMode].description} — ${t.targetNetworksDesc}`}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={networksLockedForChristmas}
                 onClick={handleSelectAll}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
               >
                 {activeSelected.length === eligiblePlatforms.length && eligiblePlatforms.length > 0
                   ? t.clearSelection
@@ -609,10 +760,11 @@ export const PostComposer: React.FC<PostComposerProps> = ({
               </button>
               <button
                 type="button"
+                disabled={networksLockedForChristmas}
                 onClick={onNavigateAccounts}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors whitespace-nowrap"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
               >
-                {t.connectMore}
+                {networksLockedForChristmas ? 'Fèmen · Mòd Nwèl' : t.connectMore}
               </button>
             </div>
           </div>
@@ -621,29 +773,33 @@ export const PostComposer: React.FC<PostComposerProps> = ({
             {visibleAccounts.map((acc) => {
               const spec = getPlatformSpecSafe(acc.platform, customNetworks);
               const isPlanAllowed = allowedPlatforms.includes(acc.platform);
-              const isLinked = acc.connected && acc.bridgeEnabled;
-              const isSelected = activeSelected.includes(acc.platform);
-              const isLockedByPlan = !isPlanAllowed;
+              const isLinked = !networksLockedForChristmas && acc.connected && acc.bridgeEnabled;
+              const isSelected = !networksLockedForChristmas && activeSelected.includes(acc.platform);
+              const isLockedByPlan = !networksLockedForChristmas && !isPlanAllowed;
 
               return (
                 <button
                   key={acc.platform}
                   type="button"
-                  disabled={!isLinked && !isLockedByPlan}
+                  disabled={networksLockedForChristmas || (!isLinked && !isLockedByPlan)}
                   onClick={() => togglePlatform(acc.platform)}
                   title={
-                    isLockedByPlan
-                      ? `Plan Pro (1,000 Gdes · $1.43 USD) obligatwa pou ${spec.name}`
-                      : undefined
+                    networksLockedForChristmas
+                      ? 'Fèmen nan Mòd Nwèl · Tout sèvis yo ap disponib biento'
+                      : isLockedByPlan
+                        ? `Plan Pro (2,000 Gdes · $2.86 USD) obligatwa pou ${spec.name}`
+                        : undefined
                   }
                   className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isLockedByPlan
-                      ? 'border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 cursor-pointer'
-                      : !isLinked
-                        ? 'border-slate-200 dark:border-slate-800/70 bg-slate-50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-600 cursor-not-allowed'
-                        : isSelected
-                          ? 'border-indigo-500 bg-indigo-600/10 text-slate-900 dark:text-white'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E1420] text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                    networksLockedForChristmas
+                      ? 'border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                      : isLockedByPlan
+                        ? 'border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 cursor-pointer'
+                        : !isLinked
+                          ? 'border-slate-200 dark:border-slate-800/70 bg-slate-50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                          : isSelected
+                            ? 'border-indigo-500 bg-indigo-600/10 text-slate-900 dark:text-white'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0E1420] text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <PlatformIcon
@@ -653,10 +809,15 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                     }`}
                   />
                   <span>{spec.name}</span>
-                  {isLockedByPlan ? (
+                  {networksLockedForChristmas ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-500">
+                      <Lock className="w-3 h-3" />
+                      <span>Fèmen · Biento</span>
+                    </span>
+                  ) : isLockedByPlan ? (
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                       <Lock className="w-3 h-3" />
-                      <span>1,000 Gdes</span>
+                      <span>2,000 Gdes</span>
                     </span>
                   ) : isLinked ? (
                     <span className="text-[11px] text-slate-400 dark:text-slate-500">
@@ -959,7 +1120,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
               </div>
             )}
 
-            {/* Auto-Promotion Control (1,000 Gdes / VIP Full Access) */}
+            {/* Auto-Promotion Control (Plan Nwèl Desanm / 2,000 Gdes / VIP Full Access) */}
             <div
               className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                 canAutoPromote
@@ -975,13 +1136,13 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 />
                 <div className="text-xs">
                   <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <span>Pwomosyon Otomatik Konteni & Diffizyon</span>
+                    <span>Motè Pwomosyon Turbo · Pi Vit &amp; Pi Gran Pòte (+{promoCost} Kredi)</span>
                     {!canAutoPromote && <Lock className="w-3 h-3 text-amber-500" />}
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {canAutoPromote
-                      ? 'Lè li aktive, Influ ap kreye yon kanpay pwomosyon otomatik pou ogmante Reach piblikasyon sa a.'
-                      : `Plan 500 Gdes ($0.71 USD) se piblikasyon sèlman. Pase nan 1,000 Gdes ($1.43 USD) pou pwomosyon otomatik.`}
+                      ? 'Pwopagasyon turbo sou Rezo INFLU (mete anlè 7 jou), Google SEO, Facebook, TikTok, Instagram, YouTube, X, LinkedIn ak alèt abòne an tan reyèl.'
+                      : 'Debloke Plan Nwèl Gratis ($0.00) lè w pataje APK a oswa pase nan 2,000 Gdes ($2.86 USD) pou pwomosyon turbo.'}
                   </p>
                 </div>
               </div>
@@ -1000,10 +1161,10 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 onOpenPlanModal && (
                   <button
                     type="button"
-                    onClick={() => onOpenPlanModal('pro_1000')}
+                    onClick={() => onOpenPlanModal('christmas_apk')}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
                   >
-                    Debloke (1,000 Gdes)
+                    Debloke (Gratis APK / 2,000 Gdes)
                   </button>
                 )
               )}
@@ -1107,7 +1268,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                 <div className="relative">
                   <button
                     type="button"
-                    disabled={isVisitor}
+                    disabled={isVisitor || insufficientForSchedule}
                     onClick={() => setShowSchedulePopover((v) => !v)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
                   >
@@ -1146,7 +1307,7 @@ export const PostComposer: React.FC<PostComposerProps> = ({
                       </div>
                       <button
                         type="button"
-                        disabled={isVisitor}
+                        disabled={isVisitor || insufficientForSchedule}
                         onClick={() => handleSubmit('schedule')}
                         className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
                       >
@@ -1158,13 +1319,14 @@ export const PostComposer: React.FC<PostComposerProps> = ({
 
                 <button
                   type="button"
-                  disabled={isVisitor}
+                  disabled={isVisitor || insufficientForPublish}
                   onClick={() => handleSubmit('publish')}
                   className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>
                     {t.publishNow} ({activeSelected.length + (hasInfluAccess && publishToInflu ? 1 : 0)})
+                    {!isSuperAdmin ? ` · ${publishActionCost} kr` : ''}
                   </span>
                 </button>
               </div>
@@ -1328,10 +1490,72 @@ export const PostComposer: React.FC<PostComposerProps> = ({
               </div>
             )}
 
+            {publishPhase === 'done' && (publishedInfluUrl || publicFeedShareUrls) && (
+              <div className="p-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Piblikasyon sou Rezo INFLU, Google & Fil Aktyalite Rezo Piblik</span>
+                  </span>
+                  {publishedInfluUrl && (
+                    <a
+                      href={publishedInfluUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-300 font-semibold hover:underline"
+                    >
+                      <span>Ouvri Paj Google SEO</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                {publicFeedShareUrls && (
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={publicFeedShareUrls.facebookFeed}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold"
+                    >
+                      <span>Fil Aktyalite Facebook</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={publicFeedShareUrls.xFeed}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-semibold"
+                    >
+                      <span>Fil X / Twitter</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={publicFeedShareUrls.linkedinFeed}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold"
+                    >
+                      <span>Fil LinkedIn</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={publicFeedShareUrls.whatsapp}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                    >
+                      <span>WhatsApp</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
+
             {publishPhase === 'done' &&
               Object.values(platformProgress).some((p) => p.status === 'published' && p.mode !== 'live_api') && (
                 <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-700 dark:text-amber-300">
-                  Kèk rezo sove nan mòd preparasyon. Konekte kont rezo sosyal ou yo nan <strong>Kont Konekte</strong> pou pibliye dirèkteman sou fil piblik yo.
+                  Piblikasyon an fèt sou Rezo INFLU, Google ak fil aktyalite piblik yo. Tout lòt sèvis rezo dirèk yo ap disponib biento apre Mòd Nwèl la.
                 </div>
               )}
 

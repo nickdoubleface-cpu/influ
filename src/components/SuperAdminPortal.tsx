@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowDownToLine,
   ArrowLeft,
+  ArrowUpRight,
   Ban,
   Bell,
   Bot,
@@ -18,6 +20,8 @@ import {
   FileArchive,
   FileText,
   Film,
+  Flag,
+  Gift,
   Globe,
   Heart,
   KeyRound,
@@ -37,6 +41,8 @@ import {
   Search,
   Send,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -45,6 +51,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -53,15 +60,22 @@ import { signInWithGoogleFirebase } from '../lib/firebaseGoogleAuth';
 import { formatDurationHms, formatFileSize, readVideoDurationSeconds } from '../lib/mediaUtils';
 import {
   ALL_PLATFORMS,
+  AdCampaignRequest,
+  AdPlacement,
+  AdRequestStatus,
   AdminOverviewData,
   CONTENT_CATEGORIES,
+  CreditActionCosts,
+  CreditPricingConfig,
   InfluAttachment,
   InfluContentType,
+  KRYPTINFLU_HTG_RATE,
   MasterAppControls,
   NotificationAudience,
   NotificationSeverity,
   PLAN_CATALOG,
   PLATFORM_SPECS,
+  PlatformActivityCategory,
   PostContentCategory,
   SocialPlatform,
   SubscriptionPlanId,
@@ -116,6 +130,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [creatorSearch, setCreatorSearch] = useState('');
+  const [visitorSearch, setVisitorSearch] = useState('');
+  const [visitorTypeFilter, setVisitorTypeFilter] = useState<
+    'all' | 'registered' | 'public' | 'online'
+  >('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
@@ -153,6 +171,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [bingVerifyInput, setBingVerifyInput] = useState('');
   const [savingDomainVerify, setSavingDomainVerify] = useState(false);
 
+  // Custom Domain & HTTPS Configuration (influ.com)
+  const [domainHostInput, setDomainHostInput] = useState('influ.com');
+  const [domainHttpsInput, setDomainHttpsInput] = useState(true);
+  const [forceCanonicalSharesInput, setForceCanonicalSharesInput] = useState(true);
+  const [savingDomainConfig, setSavingDomainConfig] = useState(false);
+
   // Payment Configuration (MonCash / NatCash numbers, MonCash API & Tranzak Gateway)
   const [moncashNumberInput, setMoncashNumberInput] = useState('');
   const [natcashNumberInput, setNatcashNumberInput] = useState('');
@@ -163,6 +187,37 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [savingPaymentConfig, setSavingPaymentConfig] = useState(false);
   const [testingMoncash, setTestingMoncash] = useState(false);
   const [testingTranzak, setTestingTranzak] = useState(false);
+
+  // Super Admin Credit Wallet & Pricing Configuration (Creators vs Other Admins)
+  const [creditPricingDraft, setCreditPricingDraft] = useState<CreditPricingConfig>({
+    packPriceHtg: 50,
+    packCredits: 10,
+    creatorCosts: {
+      publishPost: 3,
+      publishInflu: 3,
+      startLive: 5,
+      autoPromote: 4,
+      adRequest: 2,
+    },
+    otherAdminCosts: {
+      publishPost: 3,
+      publishInflu: 3,
+      startLive: 5,
+      autoPromote: 4,
+      adRequest: 2,
+    },
+  });
+  const [savingCreditPricing, setSavingCreditPricing] = useState(false);
+  const [busyCreditTxId, setBusyCreditTxId] = useState<string | null>(null);
+  const [creditAdjustTarget, setCreditAdjustTarget] = useState<{
+    userId: string;
+    displayName: string;
+    currentBalance: number;
+  } | null>(null);
+  const [creditAdjustOp, setCreditAdjustOp] = useState<'add' | 'deduct' | 'set'>('add');
+  const [creditAdjustAmount, setCreditAdjustAmount] = useState('10');
+  const [creditAdjustNote, setCreditAdjustNote] = useState('');
+  const [savingCreditAdjust, setSavingCreditAdjust] = useState(false);
 
   // Notifications & Support State
   const [notifTitle, setNotifTitle] = useState('');
@@ -192,18 +247,59 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [influContent, setInfluContent] = useState('');
   const [influContentType, setInfluContentType] = useState<InfluContentType>('text');
   const [influCategory, setInfluCategory] = useState<PostContentCategory>('general');
+  const [influPriceHtg, setInfluPriceHtg] = useState('0');
   const [influAttachments, setInfluAttachments] = useState<InfluAttachment[]>([]);
   const [uploadingInfluFiles, setUploadingInfluFiles] = useState(false);
   const [publishingInflu, setPublishingInflu] = useState(false);
   const [lastInfluPublicUrl, setLastInfluPublicUrl] = useState<string | null>(null);
   const [busyAdmissionUserId, setBusyAdmissionUserId] = useState<string | null>(null);
   const [busyInfluPostId, setBusyInfluPostId] = useState<string | null>(null);
+  const [ratePerPost, setRatePerPost] = useState('5');
   const [ratePerView, setRatePerView] = useState('0.25');
   const [ratePerLike, setRatePerLike] = useState('1.5');
   const [ratePerShare, setRatePerShare] = useState('3');
   const [ratePerSubscribe, setRatePerSubscribe] = useState('10');
   const [rateHtgPerUsd, setRateHtgPerUsd] = useState('700');
   const [savingRates, setSavingRates] = useState(false);
+  const [creatorShareInput, setCreatorShareInput] = useState('80');
+  const [adsensePublisherInput, setAdsensePublisherInput] = useState('');
+  const [savingRealSettings, setSavingRealSettings] = useState(false);
+  const [busyContentTxId, setBusyContentTxId] = useState<string | null>(null);
+  const [busyWithdrawalId, setBusyWithdrawalId] = useState<string | null>(null);
+  const [withdrawalRefDrafts, setWithdrawalRefDrafts] = useState<Record<string, string>>({});
+
+  // Ads & Christmas APK Promo State (Super Admin)
+  const [adTitle, setAdTitle] = useState('');
+  const [adDescription, setAdDescription] = useState('');
+  const [adCtaLabel, setAdCtaLabel] = useState('Dekouvri');
+  const [adTargetUrl, setAdTargetUrl] = useState('/apk');
+  const [adVideoUrl, setAdVideoUrl] = useState('');
+  const [adImageUrl, setAdImageUrl] = useState('');
+  const [uploadingAdMedia, setUploadingAdMedia] = useState(false);
+  const [adSponsorName, setAdSponsorName] = useState('INFLU Sponsorize');
+  const [adPlacement, setAdPlacement] = useState<AdPlacement['placement']>('all');
+  const [creatingAd, setCreatingAd] = useState(false);
+  const [busyAdId, setBusyAdId] = useState<string | null>(null);
+  const [adRequestNotes, setAdRequestNotes] = useState<Record<string, string>>({});
+  const [busyAdRequestId, setBusyAdRequestId] = useState<string | null>(null);
+  const [christmasPromoEnabled, setChristmasPromoEnabled] = useState(true);
+  const [apkDownloadUrl, setApkDownloadUrl] = useState('');
+  const [ayrshareFutureMode, setAyrshareFutureMode] = useState(true);
+  const [savingChristmasConfig, setSavingChristmasConfig] = useState(false);
+  const [copiedPaymentField, setCopiedPaymentField] = useState<string | null>(null);
+  const [claimAmountHtgInput, setClaimAmountHtgInput] = useState('');
+  const [claimNoteInput, setClaimNoteInput] = useState('');
+  const [claimingWallet, setClaimingWallet] = useState(false);
+  const [withdrawAmountKriInput, setWithdrawAmountKriInput] = useState('');
+  const [withdrawMethodInput, setWithdrawMethodInput] = useState<
+    'DirectVault' | 'Tranzak' | 'MonCash' | 'NatCash'
+  >('DirectVault');
+  const [withdrawAccountInput, setWithdrawAccountInput] = useState('');
+  const [withdrawingWallet, setWithdrawingWallet] = useState(false);
+  const [resolvingLedgerId, setResolvingLedgerId] = useState<string | null>(null);
+  const [activityFilter, setActivityFilter] = useState<'all' | PlatformActivityCategory>('all');
+  const [creatingSnapshot, setCreatingSnapshot] = useState(false);
+  const [exportingDump, setExportingDump] = useState(false);
 
   const isAuthorizedAdmin =
     currentUser?.role === 'super_admin' || currentUser?.role === 'admin';
@@ -234,6 +330,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         setFacebookVerifyInput(data.domainVerification.facebook || '');
         setBingVerifyInput(data.domainVerification.bing || '');
       }
+      if (data.domainConfig) {
+        setDomainHostInput(data.domainConfig.domain || 'influ.com');
+        setDomainHttpsInput(Boolean(data.domainConfig.httpsEnabled));
+        setForceCanonicalSharesInput(Boolean(data.domainConfig.forceCanonicalShareLinks));
+      }
       if (data.paymentConfig) {
         setMoncashNumberInput(data.paymentConfig.moncashNumber || '');
         setNatcashNumberInput(data.paymentConfig.natcashNumber || '');
@@ -241,16 +342,27 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         setMoncashModeInput(data.paymentConfig.moncashMode || 'live');
         setTranzakModeInput(data.paymentConfig.tranzakMode || 'live');
         setTranzakCurrencyInput(data.paymentConfig.tranzakCurrency || 'HTG');
+        setCreatorShareInput(String(data.paymentConfig.creatorSharePercent ?? 80));
+        setAdsensePublisherInput(data.paymentConfig.adsensePublisherId || '');
       }
       if (data.masterControls) {
         setControlsDraft(data.masterControls);
       }
       if (data.influMonetization?.rates) {
+        setRatePerPost(String(data.influMonetization.rates.perPostHtg ?? 5));
         setRatePerView(String(data.influMonetization.rates.perViewHtg));
         setRatePerLike(String(data.influMonetization.rates.perLikeHtg));
         setRatePerShare(String(data.influMonetization.rates.perShareHtg));
         setRatePerSubscribe(String(data.influMonetization.rates.perSubscribeHtg));
         setRateHtgPerUsd(String(data.influMonetization.rates.htgPerUsd));
+      }
+      if (data.christmasConfig) {
+        setChristmasPromoEnabled(Boolean(data.christmasConfig.christmasPromoEnabled));
+        setApkDownloadUrl(data.christmasConfig.apkDownloadUrl || '');
+        setAyrshareFutureMode(Boolean(data.christmasConfig.ayrshareFutureMode));
+      }
+      if (data.creditPricing) {
+        setCreditPricingDraft(data.creditPricing);
       }
     } catch (err: any) {
       setActionError(err.message);
@@ -269,6 +381,52 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setActionError(null);
     setActionNotice(msg);
     setTimeout(() => setActionNotice(null), 3500);
+  };
+
+  const handleCopyPaymentValue = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedPaymentField(key);
+      setTimeout(() => setCopiedPaymentField((prev) => (prev === key ? null : prev)), 1800);
+    } catch {
+      setActionError('Pa kapab kopye lyen an otomatikman.');
+    }
+  };
+
+  const handleCreateRecoverySnapshot = async () => {
+    setCreatingSnapshot(true);
+    setActionError(null);
+    try {
+      const res = await api.triggerAdminRecoverySnapshot();
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              platformActivity: res.platformActivity,
+              recoverySummary: res.recoverySummary,
+            }
+          : prev
+      );
+      await fetchOverview();
+      showNotice(`Checkpoint WAL ak backup "${res.filename}" anrejistre avèk siksè!`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan kreyasyon backup la.');
+    } finally {
+      setCreatingSnapshot(false);
+    }
+  };
+
+  const handleDownloadRecoveryExport = async () => {
+    setExportingDump(true);
+    setActionError(null);
+    try {
+      await api.downloadAdminRecoveryExport();
+      showNotice('Fichye rekiperasyon tout done ak aktivite yo telechaje!');
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab telechaje fichye backup la.');
+    } finally {
+      setExportingDump(false);
+    }
   };
 
   const handleAdminAuth = async (e: React.FormEvent) => {
@@ -566,6 +724,91 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
   };
 
+  const handleSaveCreditPricing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCreditPricing(true);
+    setActionError(null);
+    try {
+      const res = await api.updateAdminCreditPricing(creditPricingDraft);
+      setCreditPricingDraft(res.pricing);
+      await fetchOverview();
+      showNotice(
+        `Pri kredi yo anrejistre (${res.pricing.packPriceHtg} Gdes = ${res.pricing.packCredits} Kredi)!`
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab sove pri kredi yo.');
+    } finally {
+      setSavingCreditPricing(false);
+    }
+  };
+
+  const handleQuickGrantCredits = async (
+    userId: string,
+    amountCredits: number,
+    operation: 'add' | 'deduct' | 'set' = 'add',
+    note?: string
+  ) => {
+    setBusyUserId(userId);
+    setActionError(null);
+    try {
+      const res = await api.adjustAdminUserCredits(userId, {
+        mode: operation,
+        creditsAmount: amountCredits,
+        note: note || `Ajisteman admin (${operation} ${amountCredits} kredi)`,
+      });
+      await fetchOverview();
+      showNotice(`Balans kredi mete sou ${res.balanceAfter} Kredi.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab ajiste kredi yo.');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleSubmitCreditAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!creditAdjustTarget) return;
+    setSavingCreditAdjust(true);
+    setActionError(null);
+    try {
+      const amt = Number(creditAdjustAmount);
+      const res = await api.adjustAdminUserCredits(creditAdjustTarget.userId, {
+        mode: creditAdjustOp,
+        creditsAmount: Number.isFinite(amt) ? amt : 0,
+        note: creditAdjustNote.trim() || undefined,
+      });
+      setCreditAdjustTarget(null);
+      setCreditAdjustNote('');
+      await fetchOverview();
+      showNotice(`Balans kredi ${creditAdjustTarget.displayName} mete sou ${res.balanceAfter} Kredi.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab ajiste kredi yo.');
+    } finally {
+      setSavingCreditAdjust(false);
+    }
+  };
+
+  const handleReviewCreditTransaction = async (
+    txId: string,
+    decision: 'approve' | 'reject'
+  ) => {
+    setBusyCreditTxId(txId);
+    setActionError(null);
+    try {
+      const res = await api.reviewAdminCreditTransaction(txId, decision);
+      await fetchOverview();
+      showNotice(
+        decision === 'approve'
+          ? `Rechaj apwouve! Nouvo balans itilizatè: ${res.transaction.balanceAfter} Kredi.`
+          : 'Rechaj kredi a refize.'
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab trete demand rechaj kredi a.');
+    } finally {
+      setBusyCreditTxId(null);
+    }
+  };
+
   const handleDeletePost = async (postId: string) => {
     setActionError(null);
     try {
@@ -680,6 +923,28 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setActionError(err.message);
     } finally {
       setSavingDomainVerify(false);
+    }
+  };
+
+  const handleSaveDomainConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingDomainConfig(true);
+    setActionError(null);
+    try {
+      const res = await api.updateAdminDomainConfig({
+        domain: domainHostInput.trim().toLowerCase() || 'influ.com',
+        httpsEnabled: domainHttpsInput,
+        forceCanonicalShareLinks: forceCanonicalSharesInput,
+      });
+      setDomainHostInput(res.domainConfig.domain);
+      setDomainHttpsInput(res.domainConfig.httpsEnabled);
+      setForceCanonicalSharesInput(res.domainConfig.forceCanonicalShareLinks);
+      await fetchOverview();
+      showNotice(`Domèn ofisyèl mete sou ${res.domainConfig.canonicalUrl} ak HTTPS aktive!`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab sove konfigirasyon domèn nan.');
+    } finally {
+      setSavingDomainConfig(false);
     }
   };
 
@@ -824,11 +1089,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         attachments: influAttachments,
         contentType: influContentType,
         category: influCategory,
+        priceHtg: Number(influPriceHtg) >= 25 ? Math.round(Number(influPriceHtg)) : 0,
       });
       setInfluTitle('');
       setInfluContent('');
       setInfluAttachments([]);
       setInfluContentType('text');
+      setInfluPriceHtg('0');
       setLastInfluPublicUrl(post.publicUrl || `/p/${post.id}`);
       await fetchOverview();
       showNotice(
@@ -870,6 +1137,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setActionError(null);
     try {
       await api.updateInfluMonetizationRates({
+        perPostHtg: Number(ratePerPost),
         perViewHtg: Number(ratePerView),
         perLikeHtg: Number(ratePerLike),
         perShareHtg: Number(ratePerShare),
@@ -885,6 +1153,252 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
   };
 
+  const handleSaveRealMonetizationSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRealSettings(true);
+    setActionError(null);
+    try {
+      await api.updateAdminRealMonetizationSettings({
+        creatorSharePercent: Number(creatorShareInput),
+        adsensePublisherId: adsensePublisherInput.trim(),
+      });
+      await fetchOverview();
+      showNotice('Paramèt Pataj Kreyatè ak Google AdSense yo anrejistre!');
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab anrejistre paramèt reyèl yo.');
+    } finally {
+      setSavingRealSettings(false);
+    }
+  };
+
+  const handleReviewContentTx = async (txId: string, decision: 'approve' | 'reject') => {
+    setBusyContentTxId(txId);
+    setActionError(null);
+    try {
+      await api.reviewAdminContentTransaction(txId, decision);
+      await fetchOverview();
+      showNotice(
+        decision === 'approve'
+          ? 'Peman konteni reyèl konfime ak bous kredite!'
+          : 'Tranzaksyon konteni refize.'
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab trete tranzaksyon konteni an.');
+    } finally {
+      setBusyContentTxId(null);
+    }
+  };
+
+  const handleResolveCreatorWithdrawal = async (
+    withdrawalId: string,
+    action: 'paid' | 'reject'
+  ) => {
+    setBusyWithdrawalId(withdrawalId);
+    setActionError(null);
+    try {
+      const ref = (withdrawalRefDrafts[withdrawalId] || '').trim();
+      await api.resolveAdminCreatorWithdrawal(withdrawalId, {
+        action,
+        payoutReference: ref || undefined,
+      });
+      await fetchOverview();
+      showNotice(
+        action === 'paid'
+          ? 'Retrè kreyatè a make kòm peye!'
+          : 'Retrè a refize e kòb la retounen nan bous kreyatè a.'
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab trete demand retrè kreyatè a.');
+    } finally {
+      setBusyWithdrawalId(null);
+    }
+  };
+
+  const handleClaimKryptinflu = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClaimingWallet(true);
+    setActionError(null);
+    try {
+      const parsedAmount = claimAmountHtgInput.trim() ? Number(claimAmountHtgInput.trim()) : undefined;
+      const res = await api.claimKryptinfluWallet({
+        amountHtg: parsedAmount,
+        note: claimNoteInput.trim() || undefined,
+      });
+      setOverview((prev) => (prev ? { ...prev, kryptinfluWallet: res.wallet } : prev));
+      setClaimAmountHtgInput('');
+      setClaimNoteInput('');
+      showNotice(
+        `Ankese ${res.entry.amountHtg.toLocaleString()} HTG → +${res.entry.amountKri.toFixed(4)} Kryptinflu nan bous ou!`
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab ankese kòb la nan bous Kryptinflu la.');
+    } finally {
+      setClaimingWallet(false);
+    }
+  };
+
+  const handleWithdrawKryptinflu = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setWithdrawingWallet(true);
+    setActionError(null);
+    try {
+      const res = await api.withdrawKryptinfluWallet({
+        amountKri: Number(withdrawAmountKriInput),
+        payoutMethod: withdrawMethodInput,
+        payoutAccount: withdrawAccountInput.trim() || undefined,
+      });
+      setOverview((prev) => (prev ? { ...prev, kryptinfluWallet: res.wallet } : prev));
+      setWithdrawAmountKriInput('');
+      setWithdrawAccountInput('');
+      showNotice(
+        `Retrè ${res.entry.amountKri.toFixed(4)} KRI (${res.entry.amountHtg.toLocaleString()} HTG) anrejistre pou ${withdrawMethodInput}!`
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab soumèt retrè Kryptinflu a.');
+    } finally {
+      setWithdrawingWallet(false);
+    }
+  };
+
+  const handleResolveKryptinfluWithdrawal = async (
+    entryId: string,
+    action: 'settle' | 'cancel'
+  ) => {
+    setResolvingLedgerId(entryId);
+    setActionError(null);
+    try {
+      const res = await api.resolveKryptinfluWithdrawal(entryId, action);
+      setOverview((prev) => (prev ? { ...prev, kryptinfluWallet: res.wallet } : prev));
+      showNotice(
+        action === 'cancel'
+          ? `Retrè anile epi ${res.entry.amountKri.toFixed(4)} KRI ranbouse nan bous Kryptinflu ou!`
+          : `Retrè ${res.entry.amountKri.toFixed(4)} KRI (${res.entry.amountHtg.toLocaleString()} HTG) konfime!`
+      );
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab mete estati retrè Kryptinflu a ajou.');
+    } finally {
+      setResolvingLedgerId(null);
+    }
+  };
+
+  const handleUploadAdMedia = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setUploadingAdMedia(true);
+    setActionError(null);
+    try {
+      const durationSeconds = await readVideoDurationSeconds(file);
+      const uploaded = await api.uploadMediaFile(file, durationSeconds);
+      if (uploaded.attachment.kind === 'video') {
+        setAdVideoUrl(uploaded.attachment.url);
+        showNotice('Videyo piblisite a chaje ak siksè!');
+      } else if (uploaded.attachment.kind === 'photo') {
+        setAdImageUrl(uploaded.attachment.url);
+        showNotice('Imaj piblisite a chaje ak siksè!');
+      } else {
+        setActionError('Chwazi yon fichye videyo (MP4, WebM, MOV) oswa foto pou piblisite a.');
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan chajman medya piblisite a.');
+    } finally {
+      setUploadingAdMedia(false);
+    }
+  };
+
+  const handleCreateAd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adTitle.trim() && !adVideoUrl.trim() && !adImageUrl.trim()) return;
+    setCreatingAd(true);
+    setActionError(null);
+    try {
+      await api.createAdminAd({
+        title: adTitle.trim() || 'Piblisite',
+        description: adDescription.trim(),
+        ctaLabel: adCtaLabel.trim() || 'Dekouvri',
+        targetUrl: adTargetUrl.trim() || '/apk',
+        imageUrl: adImageUrl.trim(),
+        videoUrl: adVideoUrl.trim(),
+        sponsorName: adSponsorName.trim() || 'INFLU Sponsorize',
+        placement: adPlacement,
+        active: true,
+      });
+      setAdTitle('');
+      setAdDescription('');
+      setAdCtaLabel('Dekouvri');
+      setAdTargetUrl('/apk');
+      setAdImageUrl('');
+      setAdVideoUrl('');
+      await fetchOverview();
+      showNotice('Nouvo piblisite a pibliye sou INFLU ak Google Feed!');
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan kreyasyon piblisite a.');
+    } finally {
+      setCreatingAd(false);
+    }
+  };
+
+  const handleReviewAdRequest = async (reqItem: AdCampaignRequest, status: AdRequestStatus) => {
+    setBusyAdRequestId(reqItem.id);
+    setActionError(null);
+    try {
+      const note = adRequestNotes[reqItem.id] ?? reqItem.adminNote ?? '';
+      await api.reviewAdminAdRequest(reqItem.id, { status, adminNote: note });
+      await fetchOverview();
+      showNotice(`Demand piblisite "${reqItem.advertiserName}" mete ajou (${status}).`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan revizyon demand piblisite a.');
+    } finally {
+      setBusyAdRequestId(null);
+    }
+  };
+
+  const handleToggleAd = async (ad: AdPlacement) => {
+    setBusyAdId(ad.id);
+    setActionError(null);
+    try {
+      await api.updateAdminAd(ad.id, { active: !ad.active });
+      await fetchOverview();
+      showNotice(ad.active ? 'Piblisite a mete sou pòz.' : 'Piblisite a aktive!');
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan mizajou piblisite a.');
+    } finally {
+      setBusyAdId(null);
+    }
+  };
+
+  const handleDeleteAd = async (adId: string) => {
+    setBusyAdId(adId);
+    setActionError(null);
+    try {
+      await api.deleteAdminAd(adId);
+      await fetchOverview();
+      showNotice('Piblisite a retire.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan sipresyon piblisite a.');
+    } finally {
+      setBusyAdId(null);
+    }
+  };
+
+  const handleSaveChristmasConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingChristmasConfig(true);
+    setActionError(null);
+    try {
+      await api.updateChristmasConfig({
+        christmasPromoEnabled,
+        apkDownloadUrl: apkDownloadUrl.trim(),
+        ayrshareFutureMode,
+      });
+      await fetchOverview();
+      showNotice('Paramèt Plan Nwèl Gratis & APK yo anrejistre!');
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan sove konfigirasyon Plan Nwèl la.');
+    } finally {
+      setSavingChristmasConfig(false);
+    }
+  };
+
   const handleDeleteInfluPost = async (postId: string) => {
     setBusyInfluPostId(postId);
     setActionError(null);
@@ -896,6 +1410,35 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       setActionError(err?.message || 'Erè pandan sipresyon.');
     } finally {
       setBusyInfluPostId(null);
+    }
+  };
+
+  const [busyReportId, setBusyReportId] = useState<string | null>(null);
+  const handleResolveInfluReport = async (
+    reportId: string,
+    status: 'resolved' | 'dismissed'
+  ) => {
+    setBusyReportId(reportId);
+    setActionError(null);
+    try {
+      await api.resolveAdminInfluReport(reportId, status);
+      await fetchOverview();
+      showNotice(status === 'resolved' ? 'Siyalman make kòm rezoud.' : 'Siyalman klase.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Erè pandan mizajou siyalman an.');
+    } finally {
+      setBusyReportId(null);
+    }
+  };
+
+  const handleUnrestrictSafetyUser = async (userId: string) => {
+    setActionError(null);
+    try {
+      await api.unrestrictAdminInfluUser(userId);
+      await fetchOverview();
+      showNotice('Restriksyon sekirite 24h la retire pou kont sa a.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Pa kapab retire restriksyon an.');
     }
   };
 
@@ -1043,12 +1586,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     badge?: number;
   }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    {
-      id: 'influ',
-      label: 'Rezo INFLU & Monetizasyon',
-      icon: Globe,
-      badge: pendingAdmissionsCount || undefined,
-    },
+    ...(isStrictSuperAdmin
+      ? [
+          {
+            id: 'influ' as AdminTab,
+            label: 'Rezo INFLU & Monetizasyon',
+            icon: Globe,
+            badge: pendingAdmissionsCount || undefined,
+          },
+        ]
+      : []),
     {
       id: 'creators',
       label: 'Creators & Plans',
@@ -1075,7 +1622,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       badge: overview?.stats.openSupportTicketsCount || undefined,
     },
     { id: 'controls', label: 'Kontwòl Total', icon: Shield },
-    { id: 'audit', label: 'Audit Log', icon: ClipboardList },
+    {
+      id: 'audit',
+      label: 'Aktivite & Rekiperasyon',
+      icon: ClipboardList,
+      badge: overview?.platformActivity?.length || overview?.auditLogs.length || undefined,
+    },
   ];
 
   const filteredUsers = (overview?.users || []).filter((u) => {
@@ -1207,18 +1759,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     <div className="text-2xl font-bold font-mono tabular-nums text-white">
                       {overview.stats.totalUsers}
                     </div>
+                    <div className="text-[11px] font-mono text-emerald-400 mt-0.5">
+                      {overview.stats.activeChristmasCount || 0} Plan Nwèl
+                    </div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
-                    <div className="text-xs text-slate-400 mb-1">Starter (500 Gdes)</div>
+                    <div className="text-xs text-slate-400 mb-1">Essentiel (1,000 Gdes)</div>
                     <div className="text-2xl font-bold font-mono tabular-nums text-sky-400">
                       {overview.stats.activeStarterCount}
                     </div>
+                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">$1.43 USD</div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
-                    <div className="text-xs text-slate-400 mb-1">Pro (1,000 Gdes)</div>
+                    <div className="text-xs text-slate-400 mb-1">Pro (2,000 Gdes)</div>
                     <div className="text-2xl font-bold font-mono tabular-nums text-indigo-400">
                       {overview.stats.activeProCount}
                     </div>
+                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">$2.86 USD</div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
                     <div className="text-xs text-slate-400 mb-1">Monthly Revenue</div>
@@ -1237,9 +1794,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
-                    <div className="text-xs text-slate-400 mb-1">Promo & Custom Rezo</div>
+                    <div className="text-xs text-slate-400 mb-1">Ads Klik / Promo</div>
                     <div className="text-2xl font-bold font-mono tabular-nums text-white">
-                      {overview.stats.promotionsCount} / {overview.stats.customNetworksCount}
+                      {(overview.stats.adClicksCount || 0)} / {overview.stats.promotionsCount}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {overview.stats.adsCount || 0} piblisite aktif
                     </div>
                   </div>
                 </div>
@@ -1275,13 +1835,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </div>
 
                     <div className="space-y-3">
-                      {(['starter_500', 'pro_1000'] as const).map((pid) => {
+                      {(['christmas_apk', 'starter_500', 'pro_1000'] as const).map((pid) => {
                         const plan = PLAN_CATALOG[pid];
                         const prices = formatMultiCurrency(plan.priceHtg);
                         const count =
-                          pid === 'starter_500'
-                            ? overview.stats.activeStarterCount
-                            : overview.stats.activeProCount;
+                          pid === 'christmas_apk'
+                            ? overview.stats.activeChristmasCount || 0
+                            : pid === 'starter_500'
+                              ? overview.stats.activeStarterCount
+                              : overview.stats.activeProCount;
                         return (
                           <div
                             key={pid}
@@ -1289,7 +1851,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           >
                             <div className="space-y-1">
                               <div className="text-xs font-semibold text-white">
-                                {plan.name} · {prices.fullText}
+                                {plan.name} · {prices.gdesText}
+                              </div>
+                              <div className="text-[11px] font-mono text-indigo-300">
+                                {prices.usdText}
                               </div>
                               <div className="text-[11px] text-slate-400">{plan.description}</div>
                             </div>
@@ -1305,22 +1870,42 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </div>
                   </div>
 
-                  {/* Recent Audit Activity */}
+                  {/* Recent Platform & Admin Activity */}
                   <div className="lg:col-span-7 bg-[#111724] border border-slate-800 rounded-xl p-5 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                         <Activity className="w-4 h-4 text-indigo-400" />
-                        <span>Dènye Aksyon Administrasyon</span>
+                        <span>Dènye Aktivite Platfòm &amp; Administrasyon</span>
                       </h2>
                       <button
                         type="button"
                         onClick={() => setActiveTab('audit')}
-                        className="text-xs text-indigo-400 hover:text-indigo-300 font-medium"
+                        className="text-xs text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap"
                       >
-                        Tout Istorik →
+                        Tout Done &amp; Rekiperasyon →
                       </button>
                     </div>
-                    {overview.auditLogs.length === 0 ? (
+                    {overview.platformActivity && overview.platformActivity.length > 0 ? (
+                      <div className="space-y-2">
+                        {overview.platformActivity.slice(0, 7).map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-lg bg-[#0B0F17] border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 mr-2">
+                                {item.category}
+                              </span>
+                              <span className="font-semibold text-white mr-1.5">{item.title}:</span>
+                              <span className="text-slate-300 truncate">{item.detail}</span>
+                            </div>
+                            <span className="text-[11px] text-slate-500 whitespace-nowrap font-mono">
+                              {new Date(item.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : overview.auditLogs.length === 0 ? (
                       <div className="p-6 text-center text-xs text-slate-500">
                         Poko gen aksyon ki anrejistre.
                       </div>
@@ -1346,6 +1931,35 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     )}
                   </div>
                 </div>
+
+                {isStrictSuperAdmin && overview.visitorsOverview && (
+                  <div className="bg-[#111724] border border-emerald-500/30 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <Eye className="w-4 h-4 text-emerald-400" />
+                        <h2 className="text-sm font-semibold text-white">
+                          Tout Vizitè INFLU (An Dirèk &amp; Istorik)
+                        </h2>
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        <span className="font-mono text-emerald-400 font-semibold">
+                          {overview.visitorsOverview.onlineLast15MinCount} an liy kounye a
+                        </span>{' '}
+                        · {overview.visitorsOverview.uniqueVisitorsCount} vizitè inik ({overview.visitorsOverview.registeredVisitorsCount} kont enskri ·{' '}
+                        {overview.visitorsOverview.publicVisitorsCount} vizitè piblik) ·{' '}
+                        {overview.visitorsOverview.totalVisits} vizit total
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('influ')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Wè Lis Tout Vizitè yo</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1367,12 +1981,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     {/* INFLU Network KPI Row */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                       <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
-                        <div className="text-xs text-slate-400 mb-1">Revni Rezo INFLU</div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs text-slate-400">Revni Rezo INFLU</span>
+                          <a
+                            href="https://dashboard.tranzak.co/customer/payment-methods"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] font-semibold text-emerald-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>Payout Tranzak</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
                         <div className="text-xl font-bold font-mono tabular-nums text-emerald-400">
                           {(overview.influMonetization?.totalRevenueHtg || 0).toLocaleString()} HTG
                         </div>
                         <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                          ${(overview.influMonetization?.totalRevenueUsd || 0).toFixed(2)} USD
+                          ${(overview.influMonetization?.totalRevenueUsd || 0).toFixed(2)} USD · {(overview.influMonetization?.totalAdImpressions || 0).toLocaleString()} vi ads
                         </div>
                       </div>
                       <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
@@ -1410,6 +2035,510 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       </div>
                     </div>
 
+                    {/* Real Confirmed Cash Revenue Breakdown (Tranzak / MonCash / NatCash) */}
+                    {(() => {
+                      const rc = overview.influMonetization?.realCashSummary;
+                      return (
+                        <div className="bg-[#111724] border border-emerald-500/40 rounded-xl p-5 space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                                <Coins className="w-4 h-4 text-emerald-400" />
+                                <span>Lajan Reyèl Konfime (Tranzak / MonCash / NatCash)</span>
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                Tout lajan reyèl ki deja rantre via Tips, Konteni Peye, Boust ak Abònman (separe ak metrik angajman).
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <div className="text-lg font-bold font-mono tabular-nums text-emerald-400">
+                                {(rc?.totalRealRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                ≈ ${(rc?.totalRealRevenueUsd || 0).toFixed(2)} USD
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 text-xs">
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Tips / Sipò</div>
+                              <div className="font-mono font-bold text-white mt-0.5">
+                                {(rc?.tipsRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Konteni Peye</div>
+                              <div className="font-mono font-bold text-amber-300 mt-0.5">
+                                {(rc?.unlocksRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Boust Pòs</div>
+                              <div className="font-mono font-bold text-orange-400 mt-0.5">
+                                {(rc?.boostsRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Abònman Plan</div>
+                              <div className="font-mono font-bold text-sky-400 mt-0.5">
+                                {(rc?.subscriptionsRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Pati Platfòm</div>
+                              <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                                {(rc?.platformCommissionHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                            <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                              <div className="text-[11px] text-slate-400">Pati Kreyatè Yo</div>
+                              <div className="font-mono font-bold text-indigo-300 mt-0.5">
+                                {(rc?.creatorShareOwedHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Super Admin Kryptinflu Wallet (1 Kryptinflu = 50 HTG) */}
+                    {(() => {
+                      const wallet = overview.kryptinfluWallet;
+                      const claimableHtg = wallet?.claimableHtg ?? 0;
+                      const previewHtg = claimAmountHtgInput.trim()
+                        ? Math.max(0, Math.min(claimableHtg, Number(claimAmountHtgInput) || 0))
+                        : claimableHtg;
+                      const previewKri = previewHtg / KRYPTINFLU_HTG_RATE;
+                      const withdrawKriNum = Math.max(0, Number(withdrawAmountKriInput) || 0);
+                      const withdrawHtgPreview = withdrawKriNum * KRYPTINFLU_HTG_RATE;
+
+                      return (
+                        <div className="bg-[#111724] border border-slate-800 rounded-xl p-5 space-y-5">
+                          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <Wallet className="w-4 h-4 text-emerald-400" />
+                                <h2 className="text-sm font-semibold text-white">
+                                  Bous Super Admin — Kryptinflu Vault
+                                </h2>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                                <span className="font-mono">{wallet?.walletAddress || 'KRI-ADMIN-INFLU-01'}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-emerald-400 font-semibold">
+                                  1 Kryptinflu (KRI) = {wallet?.rateHtgPerKri || KRYPTINFLU_HTG_RATE} HTG
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {wallet?.payoutReady
+                                    ? 'Mwayen Peman Ofisyèl Konekte'
+                                    : 'Ankese an Kryptinflu jiskaske w konekte mwayen peman yo'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyPaymentValue(
+                                    'kri_wallet',
+                                    wallet?.walletAddress || 'KRI-ADMIN-INFLU-01'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap shrink-0"
+                              >
+                                {copiedPaymentField === 'kri_wallet' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Adrès Kopye</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>Kopye Adrès Bous</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('payments')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 text-xs font-semibold text-indigo-300 whitespace-nowrap shrink-0"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>Konekte Mwayen Peman</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 3-Column Balance Strip */}
+                          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-800 bg-[#0B0F17] border border-slate-800 rounded-xl overflow-hidden">
+                            <div className="p-4 space-y-1">
+                              <div className="text-xs text-slate-400">Balans Kryptinflu Ou</div>
+                              <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400">
+                                {(wallet?.balanceKri || 0).toFixed(4)} KRI
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                                ≈ {(wallet?.balanceHtgValue || 0).toLocaleString()} HTG · $
+                                {(wallet?.balanceUsdValue || 0).toFixed(2)} USD
+                              </div>
+                            </div>
+
+                            <div className="p-4 space-y-1">
+                              <div className="text-xs text-slate-400">Disponib pou Ankese (HTG → KRI)</div>
+                              <div className="text-2xl font-bold font-mono tabular-nums text-white">
+                                {claimableHtg.toLocaleString()} HTG
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-indigo-300">
+                                = {(wallet?.claimableKri || 0).toFixed(4)} KRI · Rezo:{' '}
+                                {(wallet?.networkRevenueHtg || 0).toLocaleString()} + Plan:{' '}
+                                {(wallet?.subscriptionRevenueHtg || 0).toLocaleString()} HTG
+                              </div>
+                            </div>
+
+                            <div className="p-4 space-y-1">
+                              <div className="text-xs text-slate-400">Total Deja Ankese nan Bous la</div>
+                              <div className="text-2xl font-bold font-mono tabular-nums text-slate-100">
+                                {(wallet?.totalDepositedHtg || 0).toLocaleString()} HTG
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-slate-400">
+                                Total Retrè: {(wallet?.totalWithdrawnKri || 0).toFixed(4)} KRI
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Claim & Future Payout Split */}
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                            <form
+                              onSubmit={handleClaimKryptinflu}
+                              className="p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-xs font-semibold text-white flex items-center gap-2">
+                                  <ArrowDownToLine className="w-4 h-4 text-emerald-400" />
+                                  <span>Ankese Revni Monetizasyon an Kryptinflu</span>
+                                </h3>
+                                <span className="text-[11px] font-mono text-emerald-400">
+                                  ÷ {KRYPTINFLU_HTG_RATE} HTG
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                Chak fwa paj ou yo jenere kòb HTG (vi, liké, partage, abòne, oswa abònman), transfòme yo an Kryptinflu isit la san pèdi yon goud.
+                              </p>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    Montan HTG (vid = tout disponib)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    max={claimableHtg > 0 ? claimableHtg : undefined}
+                                    value={claimAmountHtgInput}
+                                    onChange={(e) => setClaimAmountHtgInput(e.target.value)}
+                                    placeholder={claimableHtg > 0 ? String(claimableHtg) : '0.00'}
+                                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    Nòt (opsyonèl)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={claimNoteInput}
+                                    onChange={(e) => setClaimNoteInput(e.target.value)}
+                                    placeholder="Egz: Ankesman Nwèl..."
+                                    className="w-full px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  />
+                                </div>
+                              </div>
+                              <button
+                                type="submit"
+                                disabled={claimingWallet || claimableHtg < 0.01}
+                                className="w-full py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                              >
+                                <ArrowDownToLine className="w-3.5 h-3.5" />
+                                <span>
+                                  {claimingWallet
+                                    ? 'Ap Ankese...'
+                                    : claimableHtg < 0.01
+                                      ? 'Tout Revni Deja Ankese'
+                                      : `Ankese nan Bous Kryptinflu (+${previewKri.toFixed(4)} KRI)`}
+                                </span>
+                              </button>
+                            </form>
+
+                            <form
+                              onSubmit={handleWithdrawKryptinflu}
+                              className="p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-xs font-semibold text-white flex items-center gap-2">
+                                  <ArrowUpRight className="w-4 h-4 text-indigo-400" />
+                                  <span>Retire nan Bous Kryptinflu</span>
+                                </h3>
+                                <span
+                                  className={`text-[11px] font-medium ${
+                                    wallet?.payoutReady ? 'text-emerald-400' : 'text-sky-300'
+                                  }`}
+                                >
+                                  {wallet?.payoutReady
+                                    ? 'Mwayen Peman Konekte'
+                                    : 'Retrè Dirèk / Planifye Aktif'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    Metòd Retrè
+                                  </label>
+                                  <select
+                                    value={withdrawMethodInput}
+                                    onChange={(e) =>
+                                      setWithdrawMethodInput(
+                                        e.target.value as
+                                          | 'DirectVault'
+                                          | 'Tranzak'
+                                          | 'MonCash'
+                                          | 'NatCash'
+                                      )
+                                    }
+                                    className="w-full px-2.5 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  >
+                                    <option value="DirectVault">DirectVault (Bous Dirèk)</option>
+                                    <option value="Tranzak">Tranzak</option>
+                                    <option value="MonCash">MonCash</option>
+                                    <option value="NatCash">NatCash</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    Kantite KRI
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.0001"
+                                    min="0.0001"
+                                    max={wallet?.balanceKri || undefined}
+                                    value={withdrawAmountKriInput}
+                                    onChange={(e) => setWithdrawAmountKriInput(e.target.value)}
+                                    placeholder="0.0000"
+                                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    Kont / Nimewo
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={withdrawAccountInput}
+                                    onChange={(e) => setWithdrawAccountInput(e.target.value)}
+                                    placeholder={
+                                      withdrawMethodInput === 'DirectVault'
+                                        ? 'Bous Super Admin'
+                                        : '+509...'
+                                    }
+                                    className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  />
+                                </div>
+                              </div>
+                              {(wallet?.balanceKri || 0) > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {[
+                                    { label: '25%', factor: 0.25 },
+                                    { label: '50%', factor: 0.5 },
+                                    { label: '100% MAX', factor: 1 },
+                                  ].map((pct) => (
+                                    <button
+                                      key={pct.label}
+                                      type="button"
+                                      onClick={() =>
+                                        setWithdrawAmountKriInput(
+                                          ((wallet?.balanceKri || 0) * pct.factor).toFixed(4)
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono font-semibold text-slate-200"
+                                    >
+                                      {pct.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                                <span className="font-mono tabular-nums">
+                                  Ekivalan: {withdrawHtgPreview.toLocaleString()} HTG
+                                </span>
+                                {!wallet?.payoutReady && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveTab('payments')}
+                                    className="text-indigo-400 hover:underline font-medium"
+                                  >
+                                    Konfigire Tranzak / MonCash / NatCash →
+                                  </button>
+                                )}
+                              </div>
+                              <button
+                                type="submit"
+                                disabled={
+                                  withdrawingWallet ||
+                                  (wallet?.balanceKri || 0) <= 0 ||
+                                  withdrawKriNum <= 0 ||
+                                  withdrawKriNum > (wallet?.balanceKri || 0)
+                                }
+                                className="w-full py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                              >
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                                <span>
+                                  {withdrawingWallet
+                                    ? 'Ap Trete Retrè...'
+                                    : (wallet?.balanceKri || 0) <= 0
+                                      ? 'Bous Kryptinflu Vid (Ankese HTG Anvan)'
+                                      : `Retire ${withdrawKriNum > 0 ? withdrawKriNum.toFixed(4) : ''} KRI nan Bous Kryptinflu`}
+                                </span>
+                              </button>
+                            </form>
+                          </div>
+
+                          {/* Real Monetization Verification Checklist */}
+                          <div className="p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-2.5">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                              <span>Kijan pou w Verifye Paj la ap Monetize Vre</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px] text-slate-300">
+                              <div className="space-y-0.5">
+                                <div className="font-semibold text-white">1. Trafik Google &amp; Pataj Reyèl</div>
+                                <div className="text-slate-400 font-mono tabular-nums">
+                                  {overview.influMonetization?.totalViews || 0} vi ·{' '}
+                                  {overview.influMonetization?.totalUniqueVisitors || 0} vizitè inik anrejistre
+                                </div>
+                              </div>
+                              <div className="space-y-0.5">
+                                <div className="font-semibold text-white">2. Kòb sou Chak Angajman</div>
+                                <div className="text-slate-400 font-mono tabular-nums">
+                                  {overview.influMonetization?.rates.perPostHtg || 5} HTG/pòs ·{' '}
+                                  {overview.influMonetization?.rates.perViewHtg || 0.5} HTG/vi konte dirèkteman
+                                </div>
+                              </div>
+                              <div className="space-y-0.5">
+                                <div className="font-semibold text-white">3. Piblisite &amp; Klik Aktif</div>
+                                <div className="text-slate-400 font-mono tabular-nums">
+                                  {(overview.influMonetization?.totalAdImpressions || 0).toLocaleString()} vi ads ·{' '}
+                                  {(overview.influMonetization?.totalAdClicks || 0).toLocaleString()} klik
+                                </div>
+                              </div>
+                              <div className="space-y-0.5">
+                                <div className="font-semibold text-white">4. Prèv nan Bous Kryptinflu</div>
+                                <div className="text-slate-400 font-mono tabular-nums">
+                                  {wallet?.ledger.length || 0} tranzaksyon sove nan bazdone a
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Kryptinflu Wallet Ledger */}
+                          <div className="border border-slate-800 rounded-xl overflow-hidden">
+                            <div className="px-4 py-3 bg-[#0B0F17] border-b border-slate-800 flex items-center justify-between">
+                              <span className="text-xs font-semibold text-white">
+                                Istwa Bous Kryptinflu ({wallet?.ledger.length || 0})
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-400">
+                                1 KRI = {KRYPTINFLU_HTG_RATE} HTG
+                              </span>
+                            </div>
+                            {!wallet || wallet.ledger.length === 0 ? (
+                              <div className="p-6 text-center text-xs text-slate-400">
+                                Poko gen tranzaksyon nan Bous Kryptinflu la. Klike sou &quot;Ankese nan Bous Kryptinflu&quot; anlè a pou transfòme premye revni HTG ou yo an Kryptinflu.
+                              </div>
+                            ) : (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs">
+                                  <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800">
+                                    <tr>
+                                      <th className="py-2.5 px-4 font-medium">Dat</th>
+                                      <th className="py-2.5 px-4 font-medium">Tip &amp; Nòt</th>
+                                      <th className="py-2.5 px-4 font-medium">Mwayen / Kont</th>
+                                      <th className="py-2.5 px-4 font-medium text-right">Montan HTG</th>
+                                      <th className="py-2.5 px-4 font-medium text-right">Kryptinflu (KRI)</th>
+                                      <th className="py-2.5 px-4 font-medium text-right">Estati / Aksyon</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800">
+                                    {wallet.ledger.map((tx) => (
+                                      <tr key={tx.id} className="hover:bg-slate-900/40">
+                                        <td className="py-2.5 px-4 font-mono tabular-nums text-[11px] text-slate-400 whitespace-nowrap">
+                                          {new Date(tx.createdAt).toLocaleString()}
+                                        </td>
+                                        <td className="py-2.5 px-4 text-slate-200">
+                                          <div className="font-medium">
+                                            {tx.txType === 'claim_deposit'
+                                              ? 'Ankesman HTG → Kryptinflu'
+                                              : 'Retrè Kryptinflu'}
+                                          </div>
+                                          <div className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                                            {tx.note}
+                                          </div>
+                                        </td>
+                                        <td className="py-2.5 px-4 text-[11px] text-slate-300">
+                                          <div>{tx.payoutMethod}</div>
+                                          <div className="font-mono text-slate-400">{tx.payoutAccount}</div>
+                                        </td>
+                                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-200">
+                                          {tx.amountHtg.toLocaleString()} HTG
+                                        </td>
+                                        <td
+                                          className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold ${
+                                            tx.txType === 'claim_deposit'
+                                              ? 'text-emerald-400'
+                                              : 'text-amber-300'
+                                          }`}
+                                        >
+                                          {tx.txType === 'claim_deposit' ? '+' : '-'}
+                                          {tx.amountKri.toFixed(4)} KRI
+                                        </td>
+                                        <td className="py-2.5 px-4 text-right text-[11px] font-medium whitespace-nowrap">
+                                          {tx.status === 'completed' || tx.status === 'settled' ? (
+                                            <span className="text-emerald-400">Konfime</span>
+                                          ) : tx.status === 'cancelled' ? (
+                                            <span className="text-rose-400">Anile &amp; Ranbouse</span>
+                                          ) : (
+                                            <div className="inline-flex items-center gap-1.5 justify-end">
+                                              <span className="text-amber-300 mr-1">Annatant</span>
+                                              <button
+                                                type="button"
+                                                disabled={resolvingLedgerId === tx.id}
+                                                onClick={() => handleResolveKryptinfluWithdrawal(tx.id, 'settle')}
+                                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold disabled:opacity-50"
+                                              >
+                                                Konfime Retrè
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={resolvingLedgerId === tx.id}
+                                                onClick={() => handleResolveKryptinfluWithdrawal(tx.id, 'cancel')}
+                                                className="px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[10px] font-semibold disabled:opacity-50"
+                                              >
+                                                Anile &amp; Ranbouse
+                                              </button>
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                       {/* Publish directly onto INFLU Network & Google Public Home */}
                       <form
@@ -1437,7 +2566,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           </a>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                           <div className="sm:col-span-2">
                             <label className="block text-[11px] text-slate-400 mb-1">
                               Tit Piblikasyon (Google SEO)
@@ -1448,6 +2577,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               onChange={(e) => setInfluTitle(e.target.value)}
                               placeholder="Ex: Anons Ofisyèl Super Admin INFLU..."
                               className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-amber-300 mb-1">
+                              Pri Peye (0 = Gratis)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={50000}
+                              value={influPriceHtg}
+                              onChange={(e) => setInfluPriceHtg(e.target.value)}
+                              placeholder="0 HTG"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-amber-500/40 text-white"
                             />
                           </div>
                           <div className="grid grid-cols-2 gap-2">
@@ -1607,6 +2750,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
                         <div className="grid grid-cols-2 gap-3">
                           <div>
+                            <label className="block text-[11px] text-emerald-400 font-semibold mb-1">
+                              HTG pa Piblikasyon (Admin)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              value={ratePerPost}
+                              onChange={(e) => setRatePerPost(e.target.value)}
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-emerald-500/40 text-white"
+                            />
+                          </div>
+                          <div>
                             <label className="block text-[11px] text-slate-400 mb-1">
                               HTG pa Vi
                             </label>
@@ -1658,20 +2814,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
                             />
                           </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">
-                            To Konvèsyon (HTG pou $1 USD)
-                          </label>
-                          <input
-                            type="number"
-                            step="1"
-                            min="1"
-                            value={rateHtgPerUsd}
-                            onChange={(e) => setRateHtgPerUsd(e.target.value)}
-                            className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
-                          />
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">
+                              HTG pou $1 USD
+                            </label>
+                            <input
+                              type="number"
+                              step="1"
+                              min="1"
+                              value={rateHtgPerUsd}
+                              onChange={(e) => setRateHtgPerUsd(e.target.value)}
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                            />
+                          </div>
                         </div>
 
                         <button
@@ -1682,6 +2837,625 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           {savingRates ? 'Ap Anrejistre...' : 'Sove & Rekalkile Monetizasyon'}
                         </button>
                       </form>
+                    </div>
+
+                    {/* Creator Share %, Google AdSense, Pending Content Transactions & Creator Withdrawals */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      <form
+                        onSubmit={handleSaveRealMonetizationSettings}
+                        className="lg:col-span-5 bg-[#111724] border border-emerald-500/30 rounded-xl p-5 space-y-4"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Coins className="w-4 h-4 text-emerald-400" />
+                          <div>
+                            <h2 className="text-sm font-semibold text-white">
+                              Paramèt Pataj Kreyatè &amp; Google AdSense
+                            </h2>
+                            <p className="text-[11px] text-slate-400">
+                              Kontwole pousantaj kreyatè yo touche (50%–95%) ak ID Google AdSense ou pou paj piblik yo (/feed ak /p/:id).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">
+                              Pousantaj Kreyatè (%) — Platfòm kenbe{' '}
+                              {Math.max(5, 100 - (Number(creatorShareInput) || 80))}%
+                            </label>
+                            <input
+                              type="number"
+                              min={50}
+                              max={95}
+                              value={creatorShareInput}
+                              onChange={(e) => setCreatorShareInput(e.target.value)}
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-400 mb-1">
+                              Google AdSense Publisher ID (opsyonèl, egz: ca-pub-1234567890123456)
+                            </label>
+                            <input
+                              type="text"
+                              value={adsensePublisherInput}
+                              onChange={(e) => setAdsensePublisherInput(e.target.value)}
+                              placeholder="ca-pub-..."
+                              className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={savingRealSettings}
+                          className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold"
+                        >
+                          {savingRealSettings
+                            ? 'Ap Anrejistre...'
+                            : 'Anrejistre Pataj Kreyatè & AdSense'}
+                        </button>
+                      </form>
+
+                      <div className="lg:col-span-7 bg-[#111724] border border-slate-800 rounded-xl p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="text-sm font-semibold text-white">
+                            Peman Konteni Reyèl ({(overview.contentTransactions || []).length})
+                          </h2>
+                          <span className="text-[11px] font-mono text-amber-300">
+                            {(overview.contentTransactions || []).filter((t) => t.status === 'pending').length} annatant
+                          </span>
+                        </div>
+                        {(overview.contentTransactions || []).length === 0 ? (
+                          <div className="p-4 text-xs text-slate-400">
+                            Poko gen tranzaksyon Tips, Deblokaj Konteni oswa Boust anrejistre.
+                          </div>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {(overview.contentTransactions || []).map((tx) => (
+                              <div
+                                key={tx.id}
+                                className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-semibold text-white truncate">
+                                    [{tx.txType.toUpperCase()}] {tx.grossAmountHtg.toLocaleString()} HTG ·{' '}
+                                    {tx.paymentMethod}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {tx.buyerName} → {tx.creatorName || tx.creatorUserId} · Ref:{' '}
+                                    <span className="font-mono">{tx.referenceCode || tx.orderId || tx.id}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {tx.status === 'pending' ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busyContentTxId === tx.id}
+                                        onClick={() => handleReviewContentTx(tx.id, 'approve')}
+                                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                      >
+                                        Apwouve
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busyContentTxId === tx.id}
+                                        onClick={() => handleReviewContentTx(tx.id, 'reject')}
+                                        className="px-2.5 py-1 rounded border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-[11px] font-semibold"
+                                      >
+                                        Refize
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <span
+                                      className={`text-[11px] font-mono ${
+                                        tx.status === 'completed' ? 'text-emerald-400' : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {tx.status === 'completed' ? 'Konfime' : 'Refize'}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Creator Real Cash Withdrawals Queue */}
+                    <div className="bg-[#111724] border border-indigo-500/30 rounded-xl overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-sm font-semibold text-white">
+                            Demand Retrè Lajan Reyèl Kreyatè Yo ({(overview.creatorWithdrawals || []).length})
+                          </h2>
+                          <p className="text-[11px] text-slate-400">
+                            Voye peman MonCash / NatCash / Tranzak ba kreyatè a epi antre kòd referans lan pou konfime.
+                          </p>
+                        </div>
+                        <span className="text-xs font-mono text-amber-300">
+                          {(overview.creatorWithdrawals || []).filter((w) => w.status === 'pending').length} annatant
+                        </span>
+                      </div>
+                      {(overview.creatorWithdrawals || []).length === 0 ? (
+                        <div className="p-5 text-xs text-slate-400">
+                          Poko gen okenn demand retrè kreyatè pou trete.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-800">
+                          {(overview.creatorWithdrawals || []).map((wd) => (
+                            <div
+                              key={wd.id}
+                              className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="font-bold text-white">
+                                  {wd.userName || wd.userEmail || wd.userId} ·{' '}
+                                  <span className="font-mono text-emerald-400">
+                                    {wd.amountHtg.toLocaleString()} HTG
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono">
+                                  {wd.payoutMethod} · {wd.payoutAccount} ·{' '}
+                                  {new Date(wd.createdAt).toLocaleString()}
+                                </div>
+                              </div>
+
+                              {wd.status === 'pending' ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={withdrawalRefDrafts[wd.id] || ''}
+                                    onChange={(e) =>
+                                      setWithdrawalRefDrafts((prev) => ({
+                                        ...prev,
+                                        [wd.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Kòd Referans Peman SMS..."
+                                    className="px-3 py-1.5 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busyWithdrawalId === wd.id}
+                                    onClick={() => handleResolveCreatorWithdrawal(wd.id, 'paid')}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                                  >
+                                    Konfime Peye
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyWithdrawalId === wd.id}
+                                    onClick={() => handleResolveCreatorWithdrawal(wd.id, 'reject')}
+                                    className="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-semibold"
+                                  >
+                                    Refize
+                                  </button>
+                                </div>
+                              ) : (
+                                <span
+                                  className={`font-mono text-xs ${
+                                    wd.status === 'paid' ? 'text-emerald-400' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {wd.status === 'paid'
+                                    ? `Peye (${wd.payoutReference})`
+                                    : 'Refize'}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Plan Nwèl APK Config + Jesyon Piblisite (Ads) */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      <form
+                        onSubmit={handleSaveChristmasConfig}
+                        className="lg:col-span-5 bg-[#111724] border border-emerald-500/30 rounded-xl p-5 space-y-4"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Gift className="w-4 h-4 text-emerald-400" />
+                            <div>
+                              <h2 className="text-sm font-semibold text-white">
+                                Plan Nwèl Gratis & Pataj APK (/apk)
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                Desanm sèlman: debloke ak pataj APK, pwomouvwa sou fil aktyalite & aktive API / Ayrshare pita.
+                              </p>
+                            </div>
+                          </div>
+                          <a
+                            href="/apk"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold"
+                          >
+                            <span>/apk</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#0B0F17] border border-slate-800 cursor-pointer">
+                          <div>
+                            <div className="text-xs font-semibold text-white">
+                              Aktive Plan Nwèl Gratis (Desanm)
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Kreyatè ki pataje APK a jwenn aksè Rezo INFLU, Google, ak fil aktyalite gratis.
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={christmasPromoEnabled}
+                            onChange={(e) => setChristmasPromoEnabled(e.target.checked)}
+                          />
+                        </label>
+
+                        <label className="flex items-center justify-between gap-3 p-3 rounded-lg bg-[#0B0F17] border border-slate-800 cursor-pointer">
+                          <div>
+                            <div className="text-xs font-semibold text-white">
+                              Mòd Apre Nwèl: Ayrshare & API Pwofil yo
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Kenbe API pwofil itilizatè yo an rezèv jiskaske plan Desanm lan fini.
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={ayrshareFutureMode}
+                            onChange={(e) => setAyrshareFutureMode(e.target.checked)}
+                          />
+                        </label>
+
+                        <div>
+                          <label className="block text-[11px] text-slate-400 mb-1">
+                            Lyen Telechajman APK Dirèk (Opsyonèl — sinon li ouvri /apk)
+                          </label>
+                          <input
+                            type="text"
+                            value={apkDownloadUrl}
+                            onChange={(e) => setApkDownloadUrl(e.target.value)}
+                            placeholder="https://.../influ-app.apk oswa kite vid pou /apk"
+                            className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={savingChristmasConfig}
+                          className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold"
+                        >
+                          {savingChristmasConfig ? 'Ap Anrejistre...' : 'Sove Konfigirasyon Plan Nwèl'}
+                        </button>
+                      </form>
+
+                      {/* Piblisite (Ads Manager) */}
+                      <div className="lg:col-span-7 bg-[#111724] border border-amber-500/30 rounded-xl p-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Megaphone className="w-4 h-4 text-amber-400" />
+                            <div>
+                              <h2 className="text-sm font-semibold text-white">
+                                Jesyon Piblisite (Ads) — Rezo INFLU & Google Feed
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                Kreye banyè piblisite k ap parèt nan Dashboard, Rezo INFLU, ak /feed Google pou jenere kòb.
+                              </p>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono text-amber-300">
+                            {(overview.ads || []).length} piblisite · {(overview.stats.adClicksCount || 0)} klik
+                          </span>
+                        </div>
+
+                        <form onSubmit={handleCreateAd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <input
+                            type="text"
+                            value={adTitle}
+                            onChange={(e) => setAdTitle(e.target.value)}
+                            placeholder="Referans entèn (opsyonèl si videyo/imaj bay)"
+                            className="sm:col-span-5 px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={adSponsorName}
+                            onChange={(e) => setAdSponsorName(e.target.value)}
+                            placeholder="Non Sponsor"
+                            className="sm:col-span-4 px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+                          <select
+                            value={adPlacement}
+                            onChange={(e) => setAdPlacement(e.target.value as AdPlacement['placement'])}
+                            className="sm:col-span-3 px-2.5 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          >
+                            <option value="all">Tout Kote</option>
+                            <option value="dashboard">Dashboard</option>
+                            <option value="feed">Rezo INFLU</option>
+                            <option value="public_feed">Google /feed</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={adTargetUrl}
+                            onChange={(e) => setAdTargetUrl(e.target.value)}
+                            placeholder="Lyen destinasyon (/apk oswa https://...)"
+                            className="sm:col-span-6 px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={adCtaLabel}
+                            onChange={(e) => setAdCtaLabel(e.target.value)}
+                            placeholder="Bouton (opsyonèl)"
+                            className="sm:col-span-3 px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={creatingAd || (!adTitle.trim() && !adVideoUrl.trim() && !adImageUrl.trim())}
+                            className="sm:col-span-3 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+                          >
+                            {creatingAd ? 'Ap ajoute...' : '+ Pibliye Ad'}
+                          </button>
+                          <input
+                            type="text"
+                            value={adDescription}
+                            onChange={(e) => setAdDescription(e.target.value)}
+                            placeholder="Deskripsyon kout piblisite a..."
+                            className="sm:col-span-12 px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                          />
+
+                          {/* Espas Videyo / Foto Piblisite Admin */}
+                          <div className="sm:col-span-12 p-3 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                                <Film className="w-3.5 h-3.5" />
+                                <span>Espas Videyo &amp; Medya Piblisite (Admin)</span>
+                              </div>
+                              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-semibold cursor-pointer">
+                                <Film className="w-3.5 h-3.5" />
+                                <span>
+                                  {uploadingAdMedia
+                                    ? 'Ap chaje videyo/imaj...'
+                                    : 'Chwazi Videyo oswa Imaj Piblisite'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="video/*,image/*"
+                                  disabled={uploadingAdMedia}
+                                  onChange={(e) => {
+                                    handleUploadAdMedia(e.target.files);
+                                    e.target.value = '';
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={adVideoUrl}
+                                onChange={(e) => setAdVideoUrl(e.target.value)}
+                                placeholder="Lyen videyo piblisite (/uploads/... oswa https://...mp4)"
+                                className="px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-800 text-white"
+                              />
+                              <input
+                                type="text"
+                                value={adImageUrl}
+                                onChange={(e) => setAdImageUrl(e.target.value)}
+                                placeholder="Lyen imaj oswa kouvèti videyo (opsyonèl)"
+                                className="px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-800 text-white"
+                              />
+                            </div>
+                            {adVideoUrl && (
+                              <div className="relative rounded-lg overflow-hidden border border-amber-500/30 bg-black">
+                                <video
+                                  src={adVideoUrl}
+                                  poster={adImageUrl || undefined}
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full max-h-44 object-contain"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setAdVideoUrl('')}
+                                  className="absolute top-2 right-2 px-2 py-1 rounded bg-slate-900/85 border border-slate-700 text-[10px] text-white hover:text-red-400"
+                                >
+                                  Retire Videyo
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </form>
+
+                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                          {(overview.ads || []).map((ad) => (
+                            <div
+                              key={ad.id}
+                              className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                                  <span className="truncate">{ad.title}</span>
+                                  <span className="text-[10px] font-mono text-amber-300 shrink-0">
+                                    [{ad.placement}]
+                                  </span>
+                                  {ad.videoUrl && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-semibold shrink-0">
+                                      <Film className="w-3 h-3" />
+                                      Videyo
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  {ad.sponsorName} · {ad.impressions} vi · {ad.clicks} klik · {ad.targetUrl}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={busyAdId === ad.id}
+                                  onClick={() => handleToggleAd(ad)}
+                                  className={`px-2 py-1 rounded text-[11px] font-semibold border ${
+                                    ad.active
+                                      ? 'border-emerald-500/40 text-emerald-400'
+                                      : 'border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  {ad.active ? 'Aktif' : 'Pòz'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyAdId === ad.id}
+                                  onClick={() => handleDeleteAd(ad.id)}
+                                  className="p-1.5 rounded border border-slate-700 text-slate-400 hover:text-red-400"
+                                  title="Efase piblisite"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Demand Piblisite Kliyan Yo (Ad Campaign Requests Review) */}
+                    <div className="bg-[#111724] border border-amber-500/30 rounded-xl overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Megaphone className="w-4 h-4 text-amber-400" />
+                          <div>
+                            <h2 className="text-sm font-semibold text-white">
+                              Demand Piblisite Kliyan yo (Ak Kondisyon Pwofesyonèl Siyen)
+                            </h2>
+                            <p className="text-[11px] text-slate-400">
+                              Egzamine demand kliyan ki vle fè piblisite sou ti ekran INFLU yo, verifye bidjè ak medya yo, epi apwouve oswa refize.
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-xs font-mono tabular-nums text-amber-300">
+                          {(overview.stats.pendingAdRequestsCount || 0)} annatant · {(overview.adRequests || []).length} total
+                        </span>
+                      </div>
+
+                      {(overview.adRequests || []).length === 0 ? (
+                        <div className="p-5 text-xs text-slate-400">
+                          Poko gen okenn demand piblisite soumèt pou kounye a.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-800">
+                          {(overview.adRequests || []).map((reqItem) => {
+                            const noteValue = adRequestNotes[reqItem.id] ?? reqItem.adminNote ?? '';
+                            const isBusy = busyAdRequestId === reqItem.id;
+                            return (
+                              <div key={reqItem.id} className="p-4 space-y-3 text-xs">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="font-bold text-white">{reqItem.advertiserName}</span>
+                                      <span className="text-slate-400 font-mono">· {reqItem.contactEmail}</span>
+                                      <span className="text-slate-400 font-mono">· {reqItem.contactPhone}</span>
+                                    </div>
+                                    <p className="text-slate-300 leading-relaxed">{reqItem.campaignSummary}</p>
+                                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400">
+                                      <span>Fòma: {reqItem.mediaType}</span>
+                                      <span>Plasman: {reqItem.desiredPlacement}</span>
+                                      <span>Dire: {reqItem.durationDays} jou</span>
+                                      <span className="text-amber-300 font-semibold">
+                                        Bidjè: {reqItem.proposedBudgetHtg.toLocaleString()} HTG
+                                      </span>
+                                      <span className="text-emerald-400">
+                                        Kondisyon: {reqItem.acceptedTermsCount}/3 · Siyen: {reqItem.signatureName}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-sky-400">
+                                      {reqItem.mediaUrl && (
+                                        <a href={reqItem.mediaUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                                          Wè Medya Piblisite ↗
+                                        </a>
+                                      )}
+                                      {reqItem.targetUrl && (
+                                        <a href={reqItem.targetUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                                          Lyen Destinasyon ↗
+                                        </a>
+                                      )}
+                                      {reqItem.companyWebsite && (
+                                        <a href={reqItem.companyWebsite} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                                          Sitwèb Mak la ↗
+                                        </a>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="text-right shrink-0 space-y-1">
+                                    <div
+                                      className={`text-xs font-bold uppercase ${
+                                        reqItem.status === 'approved'
+                                          ? 'text-emerald-400'
+                                          : reqItem.status === 'rejected'
+                                            ? 'text-red-400'
+                                            : reqItem.status === 'under_review'
+                                              ? 'text-sky-400'
+                                              : 'text-amber-400'
+                                      }`}
+                                    >
+                                      {reqItem.status}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-slate-500">
+                                      {new Date(reqItem.createdAt).toLocaleDateString()}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={noteValue}
+                                    onChange={(e) =>
+                                      setAdRequestNotes((prev) => ({
+                                        ...prev,
+                                        [reqItem.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Nòt Admin (egz: Pri konfime, voye peman MonCash oswa rezon refi...)"
+                                    className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
+                                  />
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleReviewAdRequest(reqItem, 'under_review')}
+                                      className="px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 text-[11px] font-semibold"
+                                    >
+                                      An Etid
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleReviewAdRequest(reqItem, 'approved')}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                    >
+                                      Apwouve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleReviewAdRequest(reqItem, 'rejected')}
+                                      className="px-2.5 py-1.5 rounded-lg border border-red-500/40 text-red-400 hover:bg-red-500/10 text-[11px] font-semibold"
+                                    >
+                                      Refize
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {/* Admissions Management Table */}
@@ -1887,6 +3661,335 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {/* Super Admin Safety & Anti-Abuse Moderation Center */}
+                    <div className="bg-[#111724] border border-rose-500/30 rounded-xl overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldAlert className="w-4 h-4 text-rose-400" />
+                          <div>
+                            <h2 className="text-sm font-semibold text-white">
+                              Sekirite &amp; Kontwòl Abi Rezo INFLU (Vyolans · Asèlman · Chantaj · Move Konteni)
+                            </h2>
+                            <p className="text-[11px] text-slate-400">
+                              Sèl Super Admin ki wè idantite reyèl moun ki pran blòk oswa siyalman pou ka aji.
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-xs font-mono tabular-nums text-rose-300">
+                          {(overview.influAbuseReports || []).filter((r) => r.status === 'open').length} Siyalman Louvri ·{' '}
+                          {(overview.influSafetyIncidents || []).length} Alèt Filtre
+                        </span>
+                      </div>
+
+                      <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        {/* Abuse Reports */}
+                        <div className="space-y-3">
+                          <h3 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                            <Flag className="w-3.5 h-3.5 text-rose-400" />
+                            <span>Siyalman Itilizatè yo ({(overview.influAbuseReports || []).length})</span>
+                          </h3>
+                          {!overview.influAbuseReports || overview.influAbuseReports.length === 0 ? (
+                            <div className="p-4 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-400">
+                              Okenn siyalman poko fèt sou Rezo INFLU oswa DM yo.
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                              {overview.influAbuseReports.map((rep) => (
+                                <div
+                                  key={rep.id}
+                                  className="p-3.5 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-2 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-semibold text-rose-300">
+                                      {rep.reason.toUpperCase()} · {rep.targetType}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                      {rep.status} · {new Date(rep.createdAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-300 space-y-0.5">
+                                    <div>
+                                      Siyale pa: <span className="text-white">{rep.reporterEmail}</span>
+                                    </div>
+                                    {rep.targetUserEmail && (
+                                      <div>
+                                        Kont Sispèk: <span className="text-amber-300">{rep.targetUserEmail}</span>
+                                      </div>
+                                    )}
+                                    {rep.details && <div className="text-slate-400">Detay: {rep.details}</div>}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    {rep.targetType === 'post' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteInfluPost(rep.targetId)}
+                                        className="px-2.5 py-1 rounded bg-red-600/20 border border-red-500/40 text-red-300 text-[11px] font-medium hover:bg-red-600/30"
+                                      >
+                                        Retire Pòs
+                                      </button>
+                                    )}
+                                    {rep.targetUserId && (() => {
+                                      const targetUser = overview.users.find((u) => u.id === rep.targetUserId);
+                                      const currentStatus = targetUser?.accountStatus || 'active';
+                                      const currentRole = targetUser?.role || 'creator';
+                                      return (
+                                        <button
+                                          type="button"
+                                          disabled={busyUserId === rep.targetUserId}
+                                          onClick={() => handleToggleUserStatus(rep.targetUserId!, currentStatus, currentRole)}
+                                          className="px-2.5 py-1 rounded bg-amber-600/20 border border-amber-500/40 text-amber-300 text-[11px] font-medium hover:bg-amber-600/30 disabled:opacity-50"
+                                        >
+                                          {currentStatus === 'suspended' ? 'Re-aktive Kont' : 'Sispann Kont'}
+                                        </button>
+                                      );
+                                    })()}
+                                    {rep.status === 'open' && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={busyReportId === rep.id}
+                                          onClick={() => handleResolveInfluReport(rep.id, 'resolved')}
+                                          className="px-2.5 py-1 rounded bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium hover:bg-emerald-600/30"
+                                        >
+                                          Rezolisyon
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={busyReportId === rep.id}
+                                          onClick={() => handleResolveInfluReport(rep.id, 'dismissed')}
+                                          className="px-2.5 py-1 rounded border border-slate-700 text-slate-300 text-[11px] font-medium hover:bg-slate-800"
+                                        >
+                                          Inyore
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Automated Safety Filter Incidents */}
+                        <div className="space-y-3">
+                          <h3 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Blokaj Otomatik Filtre Sekirite ({(overview.influSafetyIncidents || []).length})</span>
+                          </h3>
+                          {!overview.influSafetyIncidents || overview.influSafetyIncidents.length === 0 ? (
+                            <div className="p-4 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-400">
+                              Okenn tantativ move konteni, vyolans, asèlman oswa chantaj poko anrejistre.
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                              {overview.influSafetyIncidents.map((inc) => (
+                                <div
+                                  key={inc.id}
+                                  className="p-3.5 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-1.5 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-semibold text-amber-300">
+                                      {inc.category.toUpperCase()} · {inc.surface.toUpperCase()}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                      {inc.actionTaken === 'auto_restricted' ? 'Restriksyon 24h' : 'Bloke'} ·{' '}
+                                      {new Date(inc.createdAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-300">
+                                    Kont: <span className="text-white">{inc.userName}</span> ({inc.userEmail})
+                                  </div>
+                                  {inc.excerpt && (
+                                    <div className="text-[11px] text-slate-400 truncate">
+                                      Konteni bloke: {inc.excerpt}
+                                    </div>
+                                  )}
+                                  {inc.actionTaken === 'auto_restricted' && (
+                                    <div className="pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUnrestrictSafetyUser(inc.userId)}
+                                        className="px-2.5 py-1 rounded border border-slate-700 text-slate-300 hover:text-white text-[11px]"
+                                      >
+                                        Retire Restriksyon 24h
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Super Admin Exclusive: All Visitors Live & Historical Table */}
+                    <div className="bg-[#111724] border border-emerald-500/30 rounded-xl overflow-hidden">
+                      <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <Eye className="w-4 h-4 text-emerald-400" />
+                          <div>
+                            <h2 className="text-sm font-semibold text-white">
+                              Tout Vizitè INFLU (An Dirèk &amp; Istorik)
+                            </h2>
+                            <p className="text-[11px] text-slate-400">
+                              Sèl Super Admin ({currentUser?.email}) ki ka wè tout vizitè yo: ni moun ki konekte yo ni vizitè piblik yo.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
+                          <span className="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                            {overview.visitorsOverview?.onlineLast15MinCount || 0} An Liy
+                          </span>
+                          <span className="px-2.5 py-1 rounded-md bg-slate-800 text-slate-200">
+                            {overview.visitorsOverview?.uniqueVisitorsCount || 0} Vizitè Inik
+                          </span>
+                          <span className="px-2.5 py-1 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                            {overview.visitorsOverview?.totalVisits || 0} Vizit Total
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="px-5 py-3 bg-[#0B0F17] border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <div className="relative flex-1 min-w-[200px] max-w-md">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={visitorSearch}
+                            onChange={(e) => setVisitorSearch(e.target.value)}
+                            placeholder="Chèche ID anonim, non, email oswa paj..."
+                            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              { id: 'all', label: 'Tout' },
+                              { id: 'online', label: 'An Liy' },
+                              { id: 'registered', label: 'Kont Enskri' },
+                              { id: 'public', label: 'Vizitè Piblik' },
+                            ] as const
+                          ).map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setVisitorTypeFilter(f.id)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                                visitorTypeFilter === f.id
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-[#111724] border border-slate-800 text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const rawVisitors = overview.visitorsOverview?.visitors || [];
+                        const q = visitorSearch.trim().toLowerCase();
+                        const filteredVisitors = rawVisitors.filter((v) => {
+                          if (visitorTypeFilter === 'online' && !v.isOnline) return false;
+                          if (visitorTypeFilter === 'registered' && v.visitorType !== 'registered')
+                            return false;
+                          if (visitorTypeFilter === 'public' && v.visitorType !== 'public')
+                            return false;
+                          if (!q) return true;
+                          return (
+                            v.anonymousId.toLowerCase().includes(q) ||
+                            (v.displayName || '').toLowerCase().includes(q) ||
+                            (v.email || '').toLowerCase().includes(q) ||
+                            (v.lastPostTitle || '').toLowerCase().includes(q) ||
+                            v.visitorKey.toLowerCase().includes(q)
+                          );
+                        });
+
+                        if (filteredVisitors.length === 0) {
+                          return (
+                            <div className="p-8 text-center text-xs text-slate-400">
+                              Okenn vizitè pa koresponn ak rechèch la kounye a.
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="overflow-x-auto max-h-[420px]">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800 sticky top-0">
+                                <tr>
+                                  <th className="py-2.5 px-5 font-medium">ID Anonim &amp; Estati</th>
+                                  <th className="py-2.5 px-4 font-medium">Idantite (Super Admin)</th>
+                                  <th className="py-2.5 px-4 font-medium text-right">Vizit / Pòs</th>
+                                  <th className="py-2.5 px-4 font-medium">Dènye Aktivite / Paj</th>
+                                  <th className="py-2.5 px-5 font-medium text-right">Dènye Fwa</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800">
+                                {filteredVisitors.map((v) => (
+                                  <tr key={v.visitorKey} className="hover:bg-slate-900/40">
+                                    <td className="py-2.5 px-5 whitespace-nowrap">
+                                      <div className="flex items-center gap-2">
+                                        <span
+                                          className={`w-2 h-2 rounded-full shrink-0 ${
+                                            v.isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                                          }`}
+                                          title={v.isOnline ? 'An liy kounye a' : 'Pa an liy'}
+                                        />
+                                        <span className="font-mono font-bold text-white">
+                                          {v.anonymousId}
+                                        </span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 mt-0.5">
+                                        {v.visitorType === 'registered' ? 'Kont Enskri' : 'Vizitè Piblik'}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-4">
+                                      {v.visitorType === 'registered' ? (
+                                        <div>
+                                          <div className="font-medium text-slate-200">
+                                            {v.displayName || 'Kreyatè INFLU'}
+                                          </div>
+                                          <div className="text-[11px] font-mono text-indigo-300">
+                                            {v.email || v.visitorKey}
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div>
+                                          <div className="text-slate-300">Vizitè Piblik Anonim</div>
+                                          <div className="text-[10px] font-mono text-slate-500">
+                                            {v.visitorKey}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                                      {v.visitsCount} vizit · {v.postsViewedCount} pòs
+                                    </td>
+                                    <td className="py-2.5 px-4 max-w-[260px]">
+                                      {v.lastPostTitle ? (
+                                        <div className="text-slate-200 truncate">{v.lastPostTitle}</div>
+                                      ) : (
+                                        <div className="text-slate-400 truncate">Akèy / Fil INFLU</div>
+                                      )}
+                                      {v.lastReferrer && (
+                                        <div className="text-[10px] text-slate-500 truncate">
+                                          Sous: {v.lastReferrer}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-5 text-right font-mono tabular-nums text-[11px] text-slate-400 whitespace-nowrap">
+                                      {new Date(v.lastSeenAt).toLocaleString()}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </>
                 )}
               </div>
@@ -1988,6 +4091,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <th className="py-3 px-5 font-medium">Kont</th>
                           <th className="py-3 px-4 font-medium">Wòl / VIP</th>
                           <th className="py-3 px-4 font-medium">Plan (Gdes / USD)</th>
+                          <th className="py-3 px-4 font-medium text-right">Bous Kredi</th>
                           <th className="py-3 px-4 font-medium text-right">Rezo</th>
                           <th className="py-3 px-4 font-medium text-right">Pòs</th>
                           <th className="py-3 px-5 font-medium text-right">Aksyon</th>
@@ -2057,10 +4161,54 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   }
                                   className="px-2.5 py-1.5 text-xs rounded-lg bg-[#0B0F17] border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
                                 >
-                                  <option value="none">Pa gen plan (0 Gdes)</option>
-                                  <option value="starter_500">500 Gdes ($0.71 USD)</option>
-                                  <option value="pro_1000">1,000 Gdes ($1.43 USD · Full)</option>
+                                  <option value="none">Pa gen plan (0 Gdes / $0.00)</option>
+                                  <option value="christmas_apk">Plan Nwèl Gratis ($0.00 · APK)</option>
+                                  <option value="starter_500">1,000 Gdes ($1.43 USD)</option>
+                                  <option value="pro_1000">2,000 Gdes ($2.86 USD · Full)</option>
                                 </select>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                {isPrimarySuper ? (
+                                  <span className="text-[11px] font-mono text-emerald-400 font-semibold">
+                                    Ilimite
+                                  </span>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5 justify-end">
+                                    <span className="font-mono tabular-nums font-bold text-amber-400">
+                                      {u.creditsBalance ?? 0} kr
+                                    </span>
+                                    {isStrictSuperAdmin && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => handleQuickGrantCredits(u.id, 10, 'add', 'Kado +10 Kredi Super Admin')}
+                                          className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[10px] font-mono font-bold"
+                                          title="Ajoute 10 Kredi (50 Gdes)"
+                                        >
+                                          +10
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => {
+                                            setCreditAdjustTarget({
+                                              userId: u.id,
+                                              displayName: u.displayName,
+                                              currentBalance: u.creditsBalance ?? 0,
+                                            });
+                                            setCreditAdjustOp('add');
+                                            setCreditAdjustAmount('10');
+                                            setCreditAdjustNote('');
+                                          }}
+                                          className="px-1.5 py-0.5 rounded border border-slate-700 text-slate-300 hover:border-indigo-500 text-[10px]"
+                                        >
+                                          Ajiste
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-4 text-right font-mono tabular-nums text-white">
                                 {u.connectedCount}/{totalNetworkSlots}
@@ -2138,6 +4286,72 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </table>
                   </div>
                 </div>
+
+                {creditAdjustTarget && isStrictSuperAdmin && (
+                  <form
+                    onSubmit={handleSubmitCreditAdjust}
+                    className="bg-[#111724] border border-amber-500/40 rounded-xl p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-white flex items-center gap-2">
+                        <Coins className="w-4 h-4 text-amber-400" />
+                        <span>
+                          Ajiste Bous Kredi: {creditAdjustTarget.displayName} (Balans aktyèl: {creditAdjustTarget.currentBalance} Kredi)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCreditAdjustTarget(null)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Operasyon</label>
+                        <select
+                          value={creditAdjustOp}
+                          onChange={(e) => setCreditAdjustOp(e.target.value as 'add' | 'deduct' | 'set')}
+                          className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                        >
+                          <option value="add">Ajoute (+)</option>
+                          <option value="deduct">Retire (-)</option>
+                          <option value="set">Fikse Balans Egzak (=)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Kantite Kredi</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="1"
+                          required
+                          value={creditAdjustAmount}
+                          onChange={(e) => setCreditAdjustAmount(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Rezon / Nòt</label>
+                        <input
+                          type="text"
+                          value={creditAdjustNote}
+                          onChange={(e) => setCreditAdjustNote(e.target.value)}
+                          placeholder="Egz: Bonis oswa rechaj MonCash"
+                          className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingCreditAdjust}
+                        className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+                      >
+                        {savingCreditAdjust ? 'Ap aplike...' : 'Konfime Ajisteman'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             )}
 
@@ -2152,9 +4366,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
-                    <div className="text-xs text-slate-400 mb-1">Abòne 500 Gdes / 1,000 Gdes</div>
+                    <div className="text-xs text-slate-400 mb-1">Abòne Nwèl / 1,000 / 2,000 Gdes</div>
                     <div className="text-2xl font-bold font-mono tabular-nums text-white">
-                      {overview.stats.activeStarterCount} / {overview.stats.activeProCount}
+                      {overview.stats.activeChristmasCount || 0} / {overview.stats.activeStarterCount} / {overview.stats.activeProCount}
                     </div>
                   </div>
                   <div className="bg-[#111724] border border-slate-800 rounded-xl p-4">
@@ -2260,128 +4474,183 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   </div>
 
                   <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-1.5 text-[11px] text-slate-300">
-                    <div>
-                      <span className="text-slate-400">MonCash Callback URL *:</span>{' '}
-                      <code className="font-mono text-indigo-300 select-all">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-400">MonCash Callback URL:</span>
+                      <span className="font-mono text-indigo-300 select-all break-all">
                         {(overview.appUrl || window.location.origin).replace(/\/$/, '')}/api/payments/moncash/callback
-                      </code>
+                      </span>
                     </div>
-                    <div>
-                      <span className="text-slate-400">MonCash Alert URL:</span>{' '}
-                      <code className="font-mono text-indigo-300 select-all">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-400">MonCash Alert URL:</span>
+                      <span className="font-mono text-indigo-300 select-all break-all">
                         {(overview.appUrl || window.location.origin).replace(/\/$/, '')}/api/payments/moncash/alert
-                      </code>
+                      </span>
                     </div>
                     <div className="text-slate-400 pt-1">
                       <strong>Kijan pou w konfime peman nimewo dirèk yo:</strong> Lè yon kliyan voye lajan sou nimewo MonCash/NatCash ou, li antre <strong>ID/Referans SMS</strong> la. Peman an parèt anba a ak estati <strong>pending</strong>; ou verifye SMS la sou telefòn ou epi klike <strong>Approve</strong> (oswa <strong>Verifye API</strong> pou MonCash Business).
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h3 className="text-xs font-semibold text-white flex items-center gap-2">
-                          <CreditCard className="w-4 h-4 text-indigo-400" />
-                          <span>Tranzak Payment Gateway (Resevwa Lajan & Payouts Live)</span>
-                        </h3>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Lajan abònman Tranzak yo pral tonbe dirèk sou metòd peman ou konfigire nan{' '}
-                          <a
-                            href="https://dashboard.tranzak.co/customer/payment-methods"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-indigo-400 hover:underline font-medium"
-                          >
-                            dashboard.tranzak.co/customer/payment-methods
-                          </a>
-                          .
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
-                            overview.paymentConfig?.tranzakApiConfigured
-                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                          }`}
-                        >
-                          {overview.paymentConfig?.tranzakApiConfigured
-                            ? `Tranzak API Aktif (${overview.paymentConfig.tranzakWebhookConfigured ? 'Webhook Signe' : 'Sans Webhook Secret'})`
-                            : 'Mete TRANZAK_APP_ID & TRANZAK_APP_KEY nan Secrets'}
-                        </span>
-                        {overview.paymentConfig?.tranzakApiConfigured && (
-                          <button
-                            type="button"
-                            disabled={testingTranzak}
-                            onClick={handleTestTranzak}
-                            className="px-3 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-200 font-medium"
-                          >
-                            {testingTranzak ? 'Tès...' : 'Teste Tranzak API'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                  {(() => {
+                    const basePaymentUrl = (overview.appUrl || window.location.origin).replace(/\/$/, '');
+                    const paymentEndpoints = [
+                      {
+                        key: 'domain',
+                        label: 'Domaine / App URL',
+                        value: basePaymentUrl,
+                      },
+                      {
+                        key: 'callback',
+                        label: 'Callback / Webhook URL (POST)',
+                        value: `${basePaymentUrl}/api/payments/tranzak/webhook`,
+                      },
+                      {
+                        key: 'return',
+                        label: 'Return URL',
+                        value: `${basePaymentUrl}/api/payments/tranzak/return`,
+                      },
+                      {
+                        key: 'cancel',
+                        label: 'Cancel URL',
+                        value: `${basePaymentUrl}/api/payments/tranzak/cancel`,
+                      },
+                      {
+                        key: 'privacy',
+                        label: 'Politik Konfidansyalite URL',
+                        value: `${basePaymentUrl}/privacy`,
+                      },
+                    ];
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                          Mòd Tranzak API
-                        </label>
-                        <select
-                          value={tranzakModeInput}
-                          onChange={(e) =>
-                            setTranzakModeInput(e.target.value === 'sandbox' ? 'sandbox' : 'live')
-                          }
-                          className="w-full px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        >
-                          <option value="live">Live (Pwodiksyon — dsapi.tranzak.me)</option>
-                          <option value="sandbox">Sandbox (Tès — sandbox.dsapi.tranzak.me)</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                          Deviz Checkout Tranzak
-                        </label>
-                        <select
-                          value={tranzakCurrencyInput}
-                          onChange={(e) =>
-                            setTranzakCurrencyInput(e.target.value === 'USD' ? 'USD' : 'HTG')
-                          }
-                          className="w-full px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        >
-                          <option value="HTG">HTG (500 / 1,000 Gdes · MonCash/NatCash)</option>
-                          <option value="USD">USD ($0.71 / $1.43 · Kat Visa/Mastercard)</option>
-                        </select>
-                      </div>
-                    </div>
+                    return (
+                      <div className="p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-3.5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <h3 className="text-xs font-semibold text-white flex items-center gap-2">
+                              <CreditCard className="w-4 h-4 text-indigo-400" />
+                              <span>Tranzak Developer API &amp; Checkout (MonCash, NatCash, Kat Bankè)</span>
+                            </h3>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Kopye lyen sa yo nan{' '}
+                              <a
+                                href="https://dashboard.tranzak.co/customer/developer"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-indigo-400 hover:underline font-medium inline-flex items-center gap-1"
+                              >
+                                <span>Tranzak Developer Portal</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>{' '}
+                              epi jere metòd resepsyon lajan ou nan{' '}
+                              <a
+                                href="https://dashboard.tranzak.co/customer/payment-methods"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-indigo-400 hover:underline font-medium"
+                              >
+                                Metòd Peman Tranzak
+                              </a>
+                              .
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold ${
+                                overview.paymentConfig?.tranzakApiConfigured
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              }`}
+                            >
+                              {overview.paymentConfig?.tranzakApiConfigured
+                                ? `Tranzak API Aktif (${overview.paymentConfig.tranzakWebhookConfigured ? 'Webhook Siyen' : 'San Sekrè Webhook'})`
+                                : 'Prè pou Konekte — Mete kle Tranzak yo nan Settings → Secrets'}
+                            </span>
+                            {overview.paymentConfig?.tranzakApiConfigured && (
+                              <button
+                                type="button"
+                                disabled={testingTranzak}
+                                onClick={handleTestTranzak}
+                                className="px-3 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-200 font-medium"
+                              >
+                                {testingTranzak ? 'Tès...' : 'Teste Tranzak API'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-                    <div className="space-y-1 text-[11px] text-slate-300">
-                      <div>
-                        <span className="text-slate-400">Tranzak Return / Callback URL *:</span>{' '}
-                        <code className="font-mono text-indigo-300 select-all">
-                          {(overview.appUrl || window.location.origin).replace(/\/$/, '')}/api/payments/tranzak/return
-                        </code>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                              Mòd Tranzak API
+                            </label>
+                            <select
+                              value={tranzakModeInput}
+                              onChange={(e) =>
+                                setTranzakModeInput(e.target.value === 'sandbox' ? 'sandbox' : 'live')
+                              }
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            >
+                              <option value="live">Live (Pwodiksyon)</option>
+                              <option value="sandbox">Sandbox (Tès)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                              Deviz Checkout Tranzak
+                            </label>
+                            <select
+                              value={tranzakCurrencyInput}
+                              onChange={(e) =>
+                                setTranzakCurrencyInput(e.target.value === 'USD' ? 'USD' : 'HTG')
+                              }
+                              className="w-full px-3 py-2 text-xs rounded-lg bg-[#111724] border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            >
+                              <option value="HTG">HTG (1,000 / 2,000 Gdes · MonCash/NatCash)</option>
+                              <option value="USD">USD ($1.43 / $2.86 · Kat Visa/Mastercard)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {paymentEndpoints.map((item) => (
+                            <div
+                              key={item.key}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-[#111724] border border-slate-800"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                  {item.label}
+                                </div>
+                                <div className="text-xs font-mono text-indigo-300 truncate select-all">
+                                  {item.value}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPaymentValue(item.key, item.value)}
+                                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] font-medium text-slate-200 shrink-0"
+                              >
+                                {copiedPaymentField === item.key ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Kopye</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>Kopye</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="text-[11px] text-slate-400 leading-relaxed">
+                          <strong>Etap final pou aktive API a:</strong> Kopiye App ID, App Key ak Webhook Secret ou jwenn nan Tranzak Developer Portal la, epi ajoute yo nan <strong>Settings → Secrets</strong> sou platfòm nan pou tout peman yo konfime otomatikman.
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-slate-400">Tranzak Cancel URL:</span>{' '}
-                        <code className="font-mono text-indigo-300 select-all">
-                          {(overview.appUrl || window.location.origin).replace(/\/$/, '')}/api/payments/tranzak/cancel
-                        </code>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Tranzak Webhook URL (POST):</span>{' '}
-                        <code className="font-mono text-indigo-300 select-all">
-                          {(overview.appUrl || window.location.origin).replace(/\/$/, '')}/api/payments/tranzak/webhook
-                        </code>
-                      </div>
-                      <div className="text-slate-400 pt-1">
-                        <strong>Secrets sèvè pou w mete lè w pase Live:</strong>{' '}
-                        <code className="font-mono text-slate-200">TRANZAK_APP_ID</code>,{' '}
-                        <code className="font-mono text-slate-200">TRANZAK_APP_KEY</code>, ak (opsyonèl pou siyati){' '}
-                        <code className="font-mono text-slate-200">TRANZAK_WEBHOOK_SECRET</code>.
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   <div className="flex justify-end">
                     <button
@@ -2516,6 +4785,251 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       {pay.reviewedAt
                                         ? new Date(pay.reviewedAt).toLocaleDateString()
                                         : 'Konfime'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Super Admin Configurable Credit Pricing (Creators & Other Admins) */}
+                {isStrictSuperAdmin && (
+                  <form
+                    onSubmit={handleSaveCreditPricing}
+                    className="bg-[#111724] border border-amber-500/35 rounded-xl p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                          <Coins className="w-4 h-4 text-amber-400" />
+                          <span>Konfigirasyon Pri Kredi &amp; Aksyon (Itilizatè ak Lòt Admin Yo)</span>
+                        </h2>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Chanje pri pak kredi a ak pri chak aksyon separeman pou Itilizatè / Kreyatè ak pou Lòt Admin Delege yo.
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-mono font-semibold">
+                        {creditPricingDraft.packPriceHtg} Gdes = {creditPricingDraft.packCredits} Kredi ·{' '}
+                        {creditPricingDraft.creatorCosts.publishPost > 0
+                          ? Math.floor(
+                              creditPricingDraft.packCredits / creditPricingDraft.creatorCosts.publishPost
+                            )
+                          : 0}{' '}
+                        piblikasyon (Kreyatè)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                          Pri Pak Kredi (Gourdes HTG)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step="1"
+                          value={creditPricingDraft.packPriceHtg}
+                          onChange={(e) =>
+                            setCreditPricingDraft((prev) => ({
+                              ...prev,
+                              packPriceHtg: Math.max(1, Number(e.target.value) || 50),
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                          Kantite Kredi nan Pak la
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step="1"
+                          value={creditPricingDraft.packCredits}
+                          onChange={(e) =>
+                            setCreditPricingDraft((prev) => ({
+                              ...prev,
+                              packCredits: Math.max(1, Number(e.target.value) || 10),
+                            }))
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-700 text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {(
+                        [
+                          {
+                            group: 'creatorCosts' as const,
+                            title: 'Pri Aksyon: Itilizatè / Kreyatè',
+                            border: 'border-emerald-500/30',
+                          },
+                          {
+                            group: 'otherAdminCosts' as const,
+                            title: 'Pri Aksyon: Lòt Admin Yo (Admin Delege)',
+                            border: 'border-indigo-500/30',
+                          },
+                        ] as const
+                      ).map(({ group, title, border }) => {
+                        const groupCosts = creditPricingDraft[group];
+                        const fields: Array<{ key: keyof CreditActionCosts; label: string }> = [
+                          { key: 'publishPost', label: 'Pibliye / Pwograme Pòs' },
+                          { key: 'publishInflu', label: 'Pibliye sou Rezo INFLU' },
+                          { key: 'startLive', label: 'Kòmanse Live Studio' },
+                          { key: 'autoPromote', label: 'Motè Pwomosyon Turbo' },
+                          { key: 'adRequest', label: 'Soumèt Demand Piblisite' },
+                        ];
+                        return (
+                          <div
+                            key={group}
+                            className={`p-4 rounded-xl bg-[#0B0F17] border ${border} space-y-3`}
+                          >
+                            <div className="text-xs font-bold text-white">{title}</div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {fields.map(({ key, label }) => (
+                                <div key={key}>
+                                  <label className="block text-[11px] text-slate-400 mb-1">
+                                    {label} (Kredi)
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    value={groupCosts[key]}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value) || 0);
+                                      setCreditPricingDraft((prev) => ({
+                                        ...prev,
+                                        [group]: {
+                                          ...prev[group],
+                                          [key]: val,
+                                        },
+                                      }));
+                                    }}
+                                    className="w-full px-3 py-1.5 text-xs font-mono rounded-lg bg-[#111724] border border-slate-700 text-white"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingCreditPricing}
+                        className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold"
+                      >
+                        {savingCreditPricing ? 'Anrejistreman...' : 'Anrejistre Pri Kredi & Aksyon Yo'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Credit Wallet Transactions & Pending Manual Top-ups */}
+                <div className="bg-[#111724] border border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                      <Wallet className="w-4 h-4 text-amber-400" />
+                      <span>Rechaj Bous Kredi &amp; Mouvman Kredi (Creator &amp; Lòt Admin)</span>
+                    </h2>
+                    <span className="text-xs font-mono text-slate-400">
+                      {(overview.creditTransactions || []).length} mouvman
+                    </span>
+                  </div>
+
+                  {(overview.creditTransactions || []).length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-400">
+                      Poko gen mouvman bous kredi ki anrejistre.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-3 px-5 font-medium">Itilizatè</th>
+                            <th className="py-3 px-4 font-medium">Detay / Aksyon</th>
+                            <th className="py-3 px-4 font-medium">Kredi</th>
+                            <th className="py-3 px-4 font-medium">Montan / Metòd</th>
+                            <th className="py-3 px-4 font-medium">Estati</th>
+                            <th className="py-3 px-5 font-medium text-right">Aksyon</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {(overview.creditTransactions || []).slice(0, 40).map((ctx) => {
+                            const isBusyTx = busyCreditTxId === ctx.id;
+                            return (
+                              <tr key={ctx.id} className="hover:bg-slate-900/40">
+                                <td className="py-3 px-5">
+                                  <div className="font-semibold text-white">
+                                    {ctx.userName || ctx.userId}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">
+                                    {ctx.userEmail} {ctx.userRole ? `· ${ctx.userRole}` : ''}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-slate-300">
+                                  <div className="font-medium">{ctx.note || ctx.actionKey}</div>
+                                  {ctx.referenceCode && (
+                                    <div className="text-[11px] font-mono text-slate-400">
+                                      Ref: {ctx.referenceCode}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 font-mono tabular-nums font-bold">
+                                  <span className={ctx.creditsDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    {ctx.creditsDelta >= 0 ? `+${ctx.creditsDelta}` : ctx.creditsDelta} kr
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 font-mono text-slate-300">
+                                  {ctx.amountHtg > 0 ? `${ctx.amountHtg.toLocaleString()} HTG` : '—'}{' '}
+                                  {ctx.paymentMethod ? `(${ctx.paymentMethod})` : ''}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                      ctx.status === 'completed'
+                                        ? 'bg-emerald-500/15 text-emerald-400'
+                                        : ctx.status === 'pending'
+                                          ? 'bg-amber-500/15 text-amber-400'
+                                          : 'bg-red-500/15 text-red-400'
+                                    }`}
+                                  >
+                                    {ctx.status}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-5 text-right">
+                                  {ctx.status === 'pending' && ctx.actionKey === 'pack_topup' && isStrictSuperAdmin ? (
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={isBusyTx}
+                                        onClick={() => handleReviewCreditTransaction(ctx.id, 'approve')}
+                                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                                      >
+                                        Apwouve
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isBusyTx}
+                                        onClick={() => handleReviewCreditTransaction(ctx.id, 'reject')}
+                                        className="px-2.5 py-1 rounded border border-red-500/40 text-red-400 hover:bg-red-500/10 text-[11px] font-semibold"
+                                      >
+                                        Refize
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-500 font-mono">
+                                      {new Date(ctx.createdAt).toLocaleDateString()}
                                     </span>
                                   )}
                                 </td>
@@ -2693,7 +5207,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                     <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                       <Rocket className="w-4 h-4 text-indigo-400" />
-                      <span>Kanpay Pwomosyon Otomatik (Plan 1,000 Gdes / VIP)</span>
+                      <span>Kanpay Pwomosyon Otomatik (Plan Nwèl / 2,000 Gdes / VIP)</span>
                     </h2>
                     <span className="text-xs font-mono text-slate-400">
                       {overview.promotions.length} kanpay
@@ -2738,6 +5252,100 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             {/* TAB 5: PLATFORM CONFIG, CUSTOM NETWORKS & GLOBAL TOGGLES */}
             {activeTab === 'platforms' && (
               <div className="space-y-6">
+                {/* Custom Domain (https://influ.com) & HTTPS SSL Enforcement */}
+                <div className="bg-[#111724] border border-emerald-500/35 rounded-xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="text-sm font-semibold text-white">
+                          Domèn Ofisyèl ({overview.domainConfig?.canonicalUrl || 'https://influ.com'}) &amp; Sekirite HTTPS
+                        </h2>
+                        <p className="text-[11px] text-slate-400">
+                          Konfigirasyon domèn prensipal, redireksyon 301 HTTP → HTTPS, HSTS, sitemap.xml ak lyen pataj kanonik.
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-mono font-semibold text-emerald-400">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>{domainHttpsInput ? 'HTTPS / TLS Aktif' : 'HTTP'}</span>
+                    </span>
+                  </div>
+
+                  <form onSubmit={handleSaveDomainConfig} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div className="lg:col-span-4 space-y-1">
+                      <label className="block text-xs font-medium text-slate-300">
+                        Non Domèn Prensipal
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={domainHostInput}
+                        onChange={(e) => setDomainHostInput(e.target.value)}
+                        placeholder="influ.com"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[#0B0F17] border border-slate-800 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-3 flex items-center gap-2 py-2">
+                      <input
+                        id="domain-https-toggle"
+                        type="checkbox"
+                        checked={domainHttpsInput}
+                        onChange={(e) => setDomainHttpsInput(e.target.checked)}
+                        className="rounded border-slate-700 bg-[#0B0F17] text-emerald-500 focus:ring-emerald-500"
+                      />
+                      <label htmlFor="domain-https-toggle" className="text-xs text-slate-200 cursor-pointer">
+                        Fòse HTTPS (301 + HSTS)
+                      </label>
+                    </div>
+
+                    <div className="lg:col-span-3 flex items-center gap-2 py-2">
+                      <input
+                        id="domain-share-toggle"
+                        type="checkbox"
+                        checked={forceCanonicalSharesInput}
+                        onChange={(e) => setForceCanonicalSharesInput(e.target.checked)}
+                        className="rounded border-slate-700 bg-[#0B0F17] text-emerald-500 focus:ring-emerald-500"
+                      />
+                      <label htmlFor="domain-share-toggle" className="text-xs text-slate-200 cursor-pointer">
+                        Lyen pataj sou {domainHostInput || 'influ.com'}
+                      </label>
+                    </div>
+
+                    <div className="lg:col-span-2 flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingDomainConfig}
+                        className="w-full px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                      >
+                        {savingDomainConfig ? 'Ap Sove...' : 'Sove Domèn'}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] bg-[#0B0F17] border border-slate-800 rounded-lg p-3">
+                    <div>
+                      <div className="font-semibold text-slate-300 mb-1">Adrès Kanonik Aktif</div>
+                      <div className="font-mono text-emerald-400">
+                        {domainHttpsInput ? 'https://' : 'http://'}{domainHostInput || 'influ.com'}
+                      </div>
+                      <div className="text-slate-400 mt-1">
+                        Sitemap, RSS, Robots.txt, Manifest &amp; JSON-LD pwen sou domèn sa a otomatikman.
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-semibold text-slate-300 mb-1">DNS Pou Konekte Domèn Nan</div>
+                      <div className="font-mono text-slate-400 space-y-0.5">
+                        <div>Type A / ALIAS (@) → Cloud Run Load Balancer / Custom Domain Mapping</div>
+                        <div>Type CNAME (www) → {domainHostInput || 'influ.com'} (Auto-redirect 301 HTTPS)</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                   <div className="lg:col-span-5 bg-[#111724] border border-slate-800 rounded-xl p-5 space-y-4">
                     <div className="flex items-center justify-between gap-2">
@@ -2868,7 +5476,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           SEO &amp; Verifikasyon Domèn (Google, Pinterest, Meta, Bing)
                         </h3>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          Kole sèlman kòd <code className="text-indigo-300">content=&quot;...&quot;</code> la pou w verifye domèn nan nan Google Search Console, Pinterest Claim, Meta Domain, ak Bing Webmaster.
+                          Kole sèlman valè verifikasyon an pou w verifye domèn nan nan Google Search Console, Pinterest Claim, Meta Domain, ak Bing Webmaster.
                         </p>
                       </div>
                       <form onSubmit={handleSaveDomainVerify} className="space-y-2">
@@ -2983,7 +5591,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       <span>Ajoute yon Nouvo Rezo Sosyal (Admin Only)</span>
                     </h2>
                     <p className="text-[11px] text-slate-400">
-                      Tout rezo ou ajoute isit la vin disponib pou itilizatè Full Access (1,000 Gdes / VIP) nan Konpozè, Kont, ak Analiz.
+                      Tout rezo ou ajoute isit la vin disponib pou itilizatè Full Access (2,000 Gdes / VIP) nan Konpozè, Kont, ak Analiz.
                     </p>
                   </div>
 
@@ -3199,8 +5807,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           className="w-full px-3 py-2 text-xs rounded-lg bg-[#0B0F17] border border-slate-800 text-white"
                         >
                           <option value="all">Tout Itilizatè yo</option>
-                          <option value="pro_1000">Plan Pro (1,000 Gdes / VIP)</option>
-                          <option value="starter_500">Plan Essentiel (500 Gdes)</option>
+                          <option value="christmas_apk">Plan Nwèl Gratis ($0.00 · APK)</option>
+                          <option value="pro_1000">Plan Pro (2,000 Gdes / VIP)</option>
+                          <option value="starter_500">Plan Essentiel (1,000 Gdes)</option>
                           <option value="user">Yon Itilizatè Espesifik</option>
                         </select>
                       </div>
@@ -3639,53 +6248,267 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
             )}
 
-            {/* TAB 8: AUDIT LOG */}
+            {/* TAB 8: DATA RECOVERY & COMPLETE ACTIVITY LOG */}
             {activeTab === 'audit' && (
-              <div className="bg-[#111724] border border-slate-800 rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <ClipboardList className="w-4 h-4 text-indigo-400" />
-                    <span>Jounal Sekirite & Aksyon Super Admin</span>
-                  </h2>
-                  <span className="text-xs font-mono text-slate-400">
-                    {overview.auditLogs.length} evènman
-                  </span>
-                </div>
+              <div className="space-y-5">
+                {isStrictSuperAdmin && overview.recoverySummary && (
+                  <div className="bg-[#111724] border border-emerald-500/30 rounded-xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                          <h2 className="text-sm font-semibold text-white">
+                            Sant Rekiperasyon Done &amp; Istorik Konplè Platfòm Nan
+                          </h2>
+                        </div>
+                        <p className="text-xs text-slate-400">
+                          Baz done SQLite: <span className="font-mono text-slate-200">{formatFileSize(overview.recoverySummary.dbSizeBytes)}</span>
+                          {' · '}WAL: <span className="font-mono text-slate-200">{formatFileSize(overview.recoverySummary.walSizeBytes)}</span>
+                          {overview.recoverySummary.latestSnapshotAt && (
+                            <>
+                              {' · '}Dènye Backup:{' '}
+                              <span className="font-mono text-emerald-300">
+                                {new Date(overview.recoverySummary.latestSnapshotAt).toLocaleString()}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
 
-                {overview.auditLogs.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-400">
-                    Poko gen evènman anrejistre nan jounal la.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800">
-                        <tr>
-                          <th className="py-3 px-5 font-medium">Dat / Lè</th>
-                          <th className="py-3 px-4 font-medium">Admin</th>
-                          <th className="py-3 px-4 font-medium">Aksyon</th>
-                          <th className="py-3 px-4 font-medium">Sib</th>
-                          <th className="py-3 px-5 font-medium">Detay</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800">
-                        {overview.auditLogs.map((log) => (
-                          <tr key={log.id} className="hover:bg-slate-900/40">
-                            <td className="py-3 px-5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                              {new Date(log.createdAt).toLocaleString()}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-indigo-300">{log.adminEmail}</td>
-                            <td className="py-3 px-4 font-mono font-semibold text-white">
-                              {log.action}
-                            </td>
-                            <td className="py-3 px-4 text-slate-400 capitalize">{log.targetType}</td>
-                            <td className="py-3 px-5 text-slate-200">{log.detail}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={creatingSnapshot}
+                          onClick={handleCreateRecoverySnapshot}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${creatingSnapshot ? 'animate-spin' : ''}`} />
+                          <span>{creatingSnapshot ? 'Ap sove...' : 'Checkpoint WAL & Sove Backup'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingDump}
+                          onClick={handleDownloadRecoveryExport}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-50 text-indigo-200 text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                          <span>{exportingDump ? 'Ap prepare...' : 'Telechaje Tout Done (JSON)'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Itilizatè</div>
+                        <div className="text-lg font-bold font-mono text-white">
+                          {overview.recoverySummary.tableCounts.users}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Piblikasyon Rezo &amp; Sosyal</div>
+                        <div className="text-lg font-bold font-mono text-indigo-300">
+                          {overview.recoverySummary.tableCounts.influPosts + overview.recoverySummary.tableCounts.socialPosts}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Vizit Anrejistre</div>
+                        <div className="text-lg font-bold font-mono text-emerald-400">
+                          {overview.recoverySummary.tableCounts.visits}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Abòne / Liké / Pataj</div>
+                        <div className="text-lg font-bold font-mono text-white">
+                          {overview.recoverySummary.tableCounts.followers +
+                            overview.recoverySummary.tableCounts.reactions +
+                            overview.recoverySummary.tableCounts.shareChallenges}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Notifikasyon &amp; Audit</div>
+                        <div className="text-lg font-bold font-mono text-amber-300">
+                          {overview.recoverySummary.tableCounts.notifications +
+                            overview.recoverySummary.tableCounts.auditLogs}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                        <div className="text-[11px] text-slate-400">Piblisite &amp; Demand</div>
+                        <div className="text-lg font-bold font-mono text-white">
+                          {overview.recoverySummary.tableCounts.ads +
+                            overview.recoverySummary.tableCounts.adRequests}
+                        </div>
+                      </div>
+                    </div>
+
+                    {overview.recoverySummary.missingMediaFiles.length > 0 && (
+                      <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-2 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-amber-300">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>
+                            Avi Medya Lokal ({overview.recoverySummary.missingMediaFiles.length} fichye pa sou disk la ankò apre redemarraj la)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-amber-200/80">
+                          Tout done ak estatistik piblikasyon sa yo sove nan baz done a, men fichye binè lokal yo te efase anvan sesyon sa a:
+                        </p>
+                        <div className="space-y-1">
+                          {overview.recoverySummary.missingMediaFiles.map((mf, i) => (
+                            <div
+                              key={`${mf.recordId}-${i}`}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono bg-[#0B0F17]/70 px-2.5 py-1.5 rounded border border-amber-500/20 text-amber-100"
+                            >
+                              <span>
+                                {mf.recordId} ({mf.ownerName}) · {mf.originalName}
+                              </span>
+                              <span className="text-amber-300/80">{mf.mediaPath}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                {/* Unified Complete Platform Activity Timeline */}
+                {overview.platformActivity && (
+                  <div className="bg-[#111724] border border-slate-800 rounded-xl overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Activity className="w-4 h-4 text-emerald-400" />
+                        <span>Istorik Konplè Tout Aktivite sou App la</span>
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: 'Tout' },
+                            { id: 'user', label: 'Itilizatè' },
+                            { id: 'influ_post', label: 'Rezo INFLU' },
+                            { id: 'social_post', label: 'Pòs Sosyal' },
+                            { id: 'visit', label: 'Vizit' },
+                            { id: 'engagement', label: 'Abòne & Liké' },
+                            { id: 'share', label: 'Pataj APK' },
+                            { id: 'safety', label: 'Sekirite' },
+                            { id: 'notification', label: 'Notifikasyon' },
+                            { id: 'ad', label: 'Piblisite' },
+                            { id: 'admin', label: 'Admin' },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setActivityFilter(f.id)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              activityFilter === f.id
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-[#0B0F17] border border-slate-800 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const items = overview.platformActivity.filter(
+                        (item) => activityFilter === 'all' || item.category === activityFilter
+                      );
+                      if (items.length === 0) {
+                        return (
+                          <div className="p-8 text-center text-xs text-slate-400">
+                            Pa gen aktivite nan kategori sa a.
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="overflow-x-auto max-h-[460px]">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800 sticky top-0">
+                              <tr>
+                                <th className="py-3 px-5 font-medium">Dat / Lè</th>
+                                <th className="py-3 px-4 font-medium">Kategori</th>
+                                <th className="py-3 px-4 font-medium">Aktè</th>
+                                <th className="py-3 px-4 font-medium">Aktivite</th>
+                                <th className="py-3 px-5 font-medium">Detay</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800">
+                              {items.map((item) => (
+                                <tr key={item.id} className="hover:bg-slate-900/40">
+                                  <td className="py-2.5 px-5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                    {new Date(item.createdAt).toLocaleString()}
+                                  </td>
+                                  <td className="py-2.5 px-4 whitespace-nowrap">
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-indigo-300 font-mono text-[10px] uppercase">
+                                      {item.category}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-4 font-mono text-[11px] text-emerald-300 max-w-[180px] truncate">
+                                    {item.actor}
+                                  </td>
+                                  <td className="py-2.5 px-4 font-semibold text-white whitespace-nowrap">
+                                    {item.title}
+                                  </td>
+                                  <td className="py-2.5 px-5 text-slate-300 max-w-md truncate">
+                                    {item.detail}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {/* Original Admin Audit Log Table */}
+                <div className="bg-[#111724] border border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-indigo-400" />
+                      <span>Jounal Sekirite &amp; Aksyon Super Admin</span>
+                    </h2>
+                    <span className="text-xs font-mono text-slate-400">
+                      {overview.auditLogs.length} evènman
+                    </span>
+                  </div>
+
+                  {overview.auditLogs.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      Poko gen evènman anrejistre nan jounal la.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#0B0F17] text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-3 px-5 font-medium">Dat / Lè</th>
+                            <th className="py-3 px-4 font-medium">Admin</th>
+                            <th className="py-3 px-4 font-medium">Aksyon</th>
+                            <th className="py-3 px-4 font-medium">Sib</th>
+                            <th className="py-3 px-5 font-medium">Detay</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {overview.auditLogs.map((log) => (
+                            <tr key={log.id} className="hover:bg-slate-900/40">
+                              <td className="py-3 px-5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                {new Date(log.createdAt).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-indigo-300">{log.adminEmail}</td>
+                              <td className="py-3 px-4 font-mono font-semibold text-white">
+                                {log.action}
+                              </td>
+                              <td className="py-3 px-4 text-slate-400 capitalize">{log.targetType}</td>
+                              <td className="py-3 px-5 text-slate-200">{log.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </>

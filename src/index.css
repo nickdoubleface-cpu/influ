@@ -18,3 +18,46 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes influ-snow-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(20px, 108vh, 0);
+    opacity: 0;
+  }
+}
+
+.influ-snow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  overflow: hidden;
+}
+
+.influ-snowflake {
+  position: absolute;
+  top: -8vh;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(224, 242, 254, 0.85) 0%, rgba(148, 163, 184, 0.28) 100%);
+  box-shadow: 0 0 6px rgba(186, 230, 253, 0.35);
+  animation-name: influ-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .influ-snow-layer {
+    display: none;
+  }
+}
+

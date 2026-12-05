@@ -13,6 +13,8 @@ import {
   RefreshCw,
   Send,
   Shield,
+  ShieldCheck,
+  Snowflake,
   Sun,
 } from 'lucide-react';
 import { LanguageCode, SUPPORTED_LANGUAGES, TranslationDict } from '../i18n';
@@ -35,6 +37,8 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { InfluLogo } from './InfluLogo';
 import { NativeNetworkAuthModal } from './NativeNetworkAuthModal';
 import { getPlatformColorClass, PlatformIcon } from './PlatformIcon';
+import { PrivacyPolicyModal } from './PrivacyPolicyView';
+import { RealAppSharePanel } from './RealAppSharePanel';
 
 interface AuthLandingGateProps {
   stage: 'auth' | 'networks';
@@ -84,15 +88,24 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
   const [nativeModalPlatform, setNativeModalPlatform] = useState<SocialPlatform | null>(null);
   const [discoveringEmail, setDiscoveringEmail] = useState(false);
   const [discoveryNotice, setDiscoveryNotice] = useState<string | null>(null);
-  const [activatingPlanId, setActivatingPlanId] = useState<'starter_500' | 'pro_1000' | null>(null);
+  const [activatingPlanId, setActivatingPlanId] = useState<
+    'christmas_apk' | 'starter_500' | 'pro_1000' | null
+  >(null);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [showChristmasShareBox, setShowChristmasShareBox] = useState(false);
 
   const allPlatforms = getAllAvailablePlatforms(customNetworks);
   const allowedSet = new Set(getUserAllowedPlatforms(user, [], customNetworks));
   const isAdminConnected = user?.role === 'super_admin' || user?.role === 'admin';
+  const networksLockedForChristmas = !isAdminConnected;
 
-  const handleQuickSubscribe = async (planId: 'starter_500' | 'pro_1000') => {
-    setActivatingPlanId(planId);
+  const handleQuickSubscribe = async (planId: 'christmas_apk' | 'starter_500' | 'pro_1000') => {
     setDiscoveryNotice(null);
+    if (planId === 'christmas_apk') {
+      setShowChristmasShareBox((prev) => !prev);
+      return;
+    }
+    setActivatingPlanId(planId);
     try {
       const res = await api.subscribePlan({ planId, paymentMethod: 'MonCash' });
       onUserUpdated?.(res.user);
@@ -157,19 +170,6 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
     }
   };
 
-  const handleDemoEnter = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await api.demoLogin();
-      onSignedIn(res.user, false);
-    } catch (err: any) {
-      setErrorMsg(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleGoogleOAuth = async () => {
     setGoogleLoading(true);
     setErrorMsg(null);
@@ -200,6 +200,10 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
         <InfluLogo variant="compact" size="md" />
 
         <div className="flex items-center gap-2.5 shrink-0">
+          <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+            <Snowflake className="w-3.5 h-3.5 text-rose-500" />
+            <span>Mòd Nwèl · Tout Sèvis Biento</span>
+          </div>
           <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/70 dark:bg-[#131A26] text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
             <Eye className="w-3.5 h-3.5 text-amber-500" />
             <span>Estati: {isAdminConnected ? 'Admin' : user ? 'Creator' : 'Visitor'}</span>
@@ -414,17 +418,37 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
               </form>
 
               <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleDemoEnter}
-                  className="w-full py-2 rounded-lg text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors"
-                >
-                  {t.continueDemoBtn}
-                </button>
                 <div className="text-[11px] text-center text-slate-400 dark:text-slate-500 flex items-center justify-center gap-1.5 pt-1">
                   <Lock className="w-3 h-3" />
                   <span>Paj Admin lan ouvè sèlman lè email admin nan konekte</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  <button
+                    type="button"
+                    onClick={() => setPrivacyOpen(true)}
+                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Politik Konfidansyalite</span>
+                  </button>
+                  <span>·</span>
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:underline"
+                  >
+                    Kondisyon Itilizasyon
+                  </a>
+                  <span>·</span>
+                  <a
+                    href="/data-deletion"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hover:underline"
+                  >
+                    Efase Done
+                  </a>
                 </div>
               </div>
             </div>
@@ -457,7 +481,7 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
                   <span>Ouvri Paj Admin</span>
                 </button>
               )}
-              {user?.email && (
+              {isAdminConnected && user?.email && (
                 <button
                   type="button"
                   disabled={discoveringEmail}
@@ -496,56 +520,100 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
             </div>
           )}
 
-          {/* Plan Selection Cards (500 Gdes vs 1,000 Gdes + Multi-Currency) */}
+          {networksLockedForChristmas && (
+            <div className="px-4 py-3 rounded-xl bg-gradient-to-r from-emerald-500/10 via-white/50 to-rose-500/10 dark:from-emerald-950/35 dark:via-[#131A26] dark:to-rose-950/30 border border-emerald-500/30 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-200">
+              <Snowflake className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              <div>
+                <strong>Mòd Nwèl Aktif — Tout sèvis yo ap disponib biento:</strong> Bouton rezo sosyal dirèk yo fèmen pandan peryòd Nwèl la. Pibliye gratis sou <strong>Rezo INFLU</strong>, <strong>Google</strong> ak fil aktyalite piblik yo kounye a!
+              </div>
+            </div>
+          )}
+
+          {/* Plan Selection Cards (Plan Nwèl Gratis, 1,000 Gdes, 2,000 Gdes + USD below) */}
           <div className="space-y-2">
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
               {CURRENCY_CONVERSION_NOTE}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {([PLAN_CATALOG.starter_500, PLAN_CATALOG.pro_1000] as const).map((plan) => {
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {([
+                PLAN_CATALOG.christmas_apk,
+                PLAN_CATALOG.starter_500,
+                PLAN_CATALOG.pro_1000,
+              ] as const).map((plan) => {
                 const isActive =
                   user?.subscriptionPlan === plan.id && user?.subscriptionStatus === 'active';
                 const prices = formatMultiCurrency(plan.priceHtg);
+                const isChristmas = plan.id === 'christmas_apk';
                 return (
                   <div
                     key={plan.id}
-                    className={`rounded-xl border p-4 flex items-center justify-between gap-4 ${
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-4 ${
                       isActive
                         ? 'border-indigo-500 bg-indigo-600/10'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131A26]'
+                        : isChristmas
+                          ? 'border-emerald-500/40 bg-emerald-500/5'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131A26]'
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <Crown className="w-4 h-4 text-indigo-500" />
-                        <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                          {plan.name}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Crown className="w-4 h-4 text-indigo-500" />
+                          <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                            {plan.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                          {plan.badge}
                         </span>
                       </div>
-                      <div className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-300">
-                        {prices.fullText} / mwa
+                      <div>
+                        <div className="text-sm font-mono font-bold text-slate-900 dark:text-white">
+                          {plan.priceHtg === 0 ? 'GRATIS (0 Gdes)' : `${prices.gdesText} / mwa`}
+                        </div>
+                        <div className="text-xs font-mono font-semibold text-indigo-600 dark:text-indigo-300">
+                          {prices.usdText} {plan.priceHtg === 0 ? '· Pataje APK' : '/ mwa'}
+                        </div>
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {plan.description}
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={isActive || activatingPlanId !== null}
-                      onClick={() => handleQuickSubscribe(plan.id)}
-                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                        isActive
-                          ? 'bg-emerald-500/15 text-emerald-500 cursor-default'
-                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                      }`}
-                    >
-                      {activatingPlanId === plan.id
-                        ? 'Aktivasyon...'
-                        : isActive
-                          ? 'Plan Aktif'
-                          : 'Chwazi Plan'}
-                    </button>
+                    {isChristmas && showChristmasShareBox && !isActive ? (
+                      <RealAppSharePanel
+                        compact
+                        isUnlocked={isActive}
+                        onUnlocked={(updatedUser) => {
+                          onUserUpdated?.(updatedUser);
+                          setShowChristmasShareBox(false);
+                          setDiscoveryNotice(
+                            'Pataj app la konfime! Sèvis ak Plan Nwèl Gratis ($0.00 USD) debloke.'
+                          );
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isActive || activatingPlanId !== null}
+                        onClick={() => handleQuickSubscribe(plan.id)}
+                        className={`w-full px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                          isActive
+                            ? 'bg-emerald-500/15 text-emerald-500 cursor-default'
+                            : isChristmas
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                        }`}
+                      >
+                        {activatingPlanId === plan.id
+                          ? 'Aktivasyon...'
+                          : isActive
+                            ? 'Plan Aktif'
+                            : isChristmas
+                              ? 'Pataje App la pou Debloke'
+                              : 'Chwazi Plan'}
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -595,7 +663,16 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
                     </p>
                   </div>
 
-                  {isAllowed ? (
+                  {networksLockedForChristmas ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="w-full py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-not-allowed"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-rose-500" />
+                      <span>Fèmen · Mòd Nwèl (Biento)</span>
+                    </button>
+                  ) : isAllowed ? (
                     <button
                       type="button"
                       onClick={() => setNativeModalPlatform(platform)}
@@ -620,7 +697,7 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
                       <Lock className="w-3.5 h-3.5" />
                       <span>
                         {user?.subscriptionPlan === 'starter_500'
-                          ? 'Aktive Plan Pro (1,000 Gdes)'
+                          ? 'Aktive Plan Pro (2,000 Gdes)'
                           : 'Chwazi Plan anwo a'}
                       </span>
                     </button>
@@ -642,6 +719,8 @@ export const AuthLandingGate: React.FC<AuthLandingGateProps> = ({
         onConnected={onAccountUpdated}
         onOAuthPopupSuccess={onRefreshAccounts}
       />
+
+      <PrivacyPolicyModal isOpen={privacyOpen} onClose={() => setPrivacyOpen(false)} />
     </div>
   );
 };

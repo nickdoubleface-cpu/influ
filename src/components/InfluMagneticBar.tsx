@@ -17,6 +17,7 @@ interface InfluMagneticBarProps {
   featuredPost: InfluNetworkPost | null;
   subscriberCount: number;
   isSubscribed: boolean;
+  embedded?: boolean;
   onVisitInflu: () => void;
   onOpenFeaturedPost: (postId: string) => void;
   onFeedUpdated: () => void;
@@ -26,6 +27,7 @@ export const InfluMagneticBar: React.FC<InfluMagneticBarProps> = ({
   featuredPost,
   subscriberCount,
   isSubscribed,
+  embedded = false,
   onVisitInflu,
   onOpenFeaturedPost,
   onFeedUpdated,
@@ -113,7 +115,11 @@ export const InfluMagneticBar: React.FC<InfluMagneticBarProps> = ({
   return (
     <div
       data-testid="influ-magnetic-bar"
-      className="sticky bottom-3 z-30 mx-4 sm:mx-6 lg:mx-8 mb-3 rounded-xl border border-indigo-500/40 bg-white/95 dark:bg-[#0E1525]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+      className={
+        embedded
+          ? 'rounded-xl border border-indigo-500/35 bg-slate-50 dark:bg-[#0B0F17] p-4 flex flex-wrap items-center justify-between gap-2.5'
+          : 'sticky bottom-3 z-30 mx-4 sm:mx-6 lg:mx-8 mb-3 rounded-xl border border-indigo-500/40 bg-white/95 dark:bg-[#0E1525]/95 backdrop-blur-md shadow-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5'
+      }
     >
       {/* Left: Brand & Public Feed Link */}
       <div className="flex flex-wrap items-center gap-2 min-w-0">

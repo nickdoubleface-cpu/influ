@@ -774,7 +774,7 @@ export class XAdapter implements SocialPlatformAdapter {
     }
 
     await sandboxDelay(190);
-    const id = String(1895000000 + Math.floor(Math.random() * 999999));
+    const id = `x_${crypto.randomBytes(5).toString('hex')}`;
     const channelUrl = resolveChannelUrl('x', account);
     return {
       platform: 'x',

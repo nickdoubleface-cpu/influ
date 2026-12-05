@@ -85,7 +85,7 @@ class SocialPublisherServiceImpl {
           platform,
           status: 'published',
           externalPostId: extId,
-          externalUrl: account.profileUrl || `https://influ.app/channels/${platform}/${encodeURIComponent(account.accountHandle || 'creator')}`,
+          externalUrl: account.profileUrl || `https://influ.com/channels/${platform}/${encodeURIComponent(account.accountHandle || 'creator')}`,
           channelUrl: account.profileUrl || undefined,
           detail: `Pibliye sou ${platform} (${account.accountHandle || account.accountName})`,
           mode: account.mode || 'sandbox',
@@ -130,8 +130,8 @@ class SocialPublisherServiceImpl {
       return {
         platform,
         status: 'ready',
-        rtmpUrl: 'rtmps://ingest.influ.app/live',
-        watchUrl: account.profileUrl || `https://influ.app/live/${platform}`,
+        rtmpUrl: 'rtmps://ingest.influ.com/live',
+        watchUrl: account.profileUrl || `https://influ.com/live/${platform}`,
         detail: `${platform} Live relay initialized`,
       };
     });

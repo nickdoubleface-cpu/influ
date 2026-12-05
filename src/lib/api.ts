@@ -1,8 +1,20 @@
 import {
+  AdCampaignRequest,
+  AdPlacement,
+  AdRequestStatus,
   AdminOverviewData,
   AiCoachMessage,
+  AiCoachSource,
   AppNotification,
+  ChristmasPromoConfig,
   ConnectedAccount,
+  ContentMonetizationTxType,
+  ContentTransactionRecord,
+  CreditPricingConfig,
+  CreditTransactionRecord,
+  CreatorWalletSummary,
+  CreatorWithdrawalRecord,
+  CustomDomainConfig,
   CustomNetworkDefinition,
   EmailDiscoveryResult,
   EngagementSyncResponse,
@@ -13,12 +25,20 @@ import {
   FacebookLiveStatus,
   FacebookLiveVideo,
   FacebookPageInfo,
+  InfluAbuseReport,
   InfluAttachment,
   InfluContentType,
+  InfluDmMessage,
+  InfluDmRecipient,
+  InfluDmThread,
   InfluMonetizationRates,
   InfluMonetizationSummary,
   InfluNetworkComment,
   InfluNetworkPost,
+  InfluSafetyCategory,
+  KryptinfluLedgerEntry,
+  KryptinfluWalletSummary,
+  LiveChatMessageItem,
   LiveStreamSession,
   MasterAppControls,
   NotificationAudience,
@@ -31,6 +51,8 @@ import {
   PostRecord,
   PromotionCampaignRecord,
   RemoteDeleteResponse,
+  SerpResearchEngine,
+  SerpResearchResponse,
   SocialPlatform,
   SubscriptionPlanId,
   SubscriptionStatus,
@@ -65,6 +87,9 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const err: any = new Error(data?.error || `Request failed (${res.status})`);
     if (data?.code) err.code = data.code;
+    if (typeof data?.requiredCredits === 'number') err.requiredCredits = data.requiredCredits;
+    if (typeof data?.balanceCredits === 'number') err.balanceCredits = data.balanceCredits;
+    if (data?.pricing) err.pricing = data.pricing;
     throw err;
   }
   return data as T;
@@ -73,6 +98,8 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 export interface HealthInfo {
   ok: boolean;
   appUrl: string;
+  canonicalDomainUrl?: string;
+  domainConfig?: CustomDomainConfig;
   envReadiness: Record<SocialPlatform, boolean>;
   googleAuthConfigured: boolean;
   masterControls?: MasterAppControls;
@@ -193,7 +220,86 @@ export const api = {
       allowedPlatforms: SocialPlatform[];
       payments: PlanPaymentRecord[];
       paymentConfig?: PaymentConfig;
+      christmasConfig?: ChristmasPromoConfig;
     }>('/api/billing/plans'),
+
+  getChristmasStatus: () =>
+    apiFetch<{
+      config: ChristmasPromoConfig;
+      apkShareCount: number;
+      hasChristmasPlan: boolean;
+      referralCode?: string;
+      shareUrl?: string;
+      canonicalDomainUrl?: string;
+      creditsBalance?: number;
+      shareCreditAmount?: number;
+      user?: UserProfile;
+    }>('/api/christmas/status'),
+
+  createChristmasShareIntent: (payload?: {
+    channel?: string;
+    challengeId?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      challengeId: string;
+      referralCode: string;
+      createdAt: string;
+      shareUrl: string;
+      whatsappUrl: string;
+      facebookUrl: string;
+      telegramUrl: string;
+    }>('/api/christmas/share-intent', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  unlockChristmasPlan: (payload: {
+    channel: string;
+    challengeId: string;
+    awayMs?: number;
+    nativeConfirmed?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      user: UserProfile;
+      allowedPlatforms: SocialPlatform[];
+      config: ChristmasPromoConfig;
+      creditsAwarded?: number;
+      creditsBalance?: number;
+    }>('/api/billing/christmas/unlock', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  claimAppShareCredit: (payload: {
+    channel: string;
+    challengeId: string;
+    awayMs?: number;
+    nativeConfirmed?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      awarded: boolean;
+      creditsAwarded: number;
+      creditsBalance: number;
+      user: UserProfile;
+      message: string;
+    }>('/api/credits/share-reward', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getActiveAds: (placement?: AdPlacement['placement']) =>
+    apiFetch<{ ads: AdPlacement[] }>(
+      `/api/ads?placement=${encodeURIComponent(placement || 'all')}`
+    ),
+
+  trackAdClick: (adId: string) =>
+    apiFetch<{ ok: boolean; ad: AdPlacement; targetUrl: string }>(
+      `/api/ads/${encodeURIComponent(adId)}/click`,
+      { method: 'POST' }
+    ),
 
   subscribePlan: (payload: {
     planId: Exclude<SubscriptionPlanId, 'none'>;
@@ -266,7 +372,7 @@ export const api = {
     apiFetch<{ promotions: PromotionCampaignRecord[] }>('/api/promotions'),
 
   promoteTarget: (payload: { targetType: 'post' | 'live'; targetId: string }) =>
-    apiFetch<{ campaign: PromotionCampaignRecord }>('/api/promotions', {
+    apiFetch<{ campaign: PromotionCampaignRecord; creditsBalance?: number }>('/api/promotions', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -462,6 +568,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateAdminDomainConfig: (payload: Partial<CustomDomainConfig>) =>
+    apiFetch<{
+      ok: boolean;
+      domainConfig: CustomDomainConfig;
+    }>('/api/admin/domain-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   createAdminAccount: (payload: { email: string; displayName?: string; password?: string }) =>
     apiFetch<{ user: UserProfile }>('/api/admin/admins', {
       method: 'POST',
@@ -630,6 +745,38 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  triggerAdminRecoverySnapshot: () =>
+    apiFetch<{
+      ok: boolean;
+      filename: string;
+      sizeBytes: number;
+      exportedAt: string;
+      platformActivity: any[];
+      recoverySummary: any;
+    }>('/api/admin/recovery/snapshot', {
+      method: 'POST',
+    }),
+
+  downloadAdminRecoveryExport: async () => {
+    const token = getSessionToken();
+    const res = await fetch('/api/admin/recovery/export', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw new Error('Pa kapab telechaje fichye backup la.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `influ-recovery-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  },
+
   getNotifications: () =>
     apiFetch<{ notifications: AppNotification[]; unreadCount: number }>('/api/notifications'),
 
@@ -653,8 +800,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  askAiCoach: (payload: { message: string; history: AiCoachMessage[] }) =>
-    apiFetch<{ reply: string }>('/api/ai/coach', {
+  askAiCoach: (payload: {
+    message: string;
+    history: AiCoachMessage[];
+    useWebResearch?: boolean;
+  }) =>
+    apiFetch<{ reply: string; sources?: AiCoachSource[]; serpConnected?: boolean }>('/api/ai/coach', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  searchSerpTrends: (payload: { query: string; engine?: SerpResearchEngine }) =>
+    apiFetch<SerpResearchResponse>('/api/ai/serp-research', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -717,16 +874,25 @@ export const api = {
       promotionCampaign?: PromotionCampaignRecord | null;
       influNetworkPost?: InfluNetworkPost | null;
       influMagneticUrl?: string;
+      publicFeedShareUrls?: {
+        facebookFeed: string;
+        xFeed: string;
+        linkedinFeed: string;
+        whatsapp: string;
+      };
+      creditsBalance?: number;
     }>('/api/posts', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   publishExistingPost: (postId: string) =>
-    apiFetch<{ post: PostRecord; results: PublishResultItem[]; influMagneticUrl?: string }>(
-      `/api/posts/${postId}/publish-now`,
-      { method: 'POST' }
-    ),
+    apiFetch<{
+      post: PostRecord;
+      results: PublishResultItem[];
+      influMagneticUrl?: string;
+      creditsBalance?: number;
+    }>(`/api/posts/${postId}/publish-now`, { method: 'POST' }),
 
   syncAllPostsEngagement: () =>
     apiFetch<EngagementSyncResponse>('/api/posts/sync-engagement', { method: 'POST' }),
@@ -766,6 +932,7 @@ export const api = {
       promotionCampaign?: PromotionCampaignRecord | null;
       influNetworkPost?: InfluNetworkPost | null;
       influMagneticUrl?: string;
+      creditsBalance?: number;
     }>('/api/live/start', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -775,6 +942,28 @@ export const api = {
     apiFetch<{ liveSession: LiveStreamSession }>('/api/live/stop', {
       method: 'POST',
       body: JSON.stringify({ peakViewers }),
+    }),
+
+  getLiveChat: (params?: { liveStreamId?: string; facebookLiveVideoId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.liveStreamId) qs.set('liveStreamId', params.liveStreamId);
+    if (params?.facebookLiveVideoId) qs.set('facebookLiveVideoId', params.facebookLiveVideoId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{
+      liveStreamId: string;
+      activeViewers: number;
+      messages: LiveChatMessageItem[];
+    }>(`/api/live/chat${suffix}`);
+  },
+
+  sendLiveChatMessage: (payload: {
+    liveStreamId?: string;
+    message: string;
+    platform?: string;
+  }) =>
+    apiFetch<{ ok: boolean; message: LiveChatMessageItem }>('/api/live/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getFacebookEncoderSettings: (params: FacebookEncoderSettingsParams) => {
@@ -901,11 +1090,158 @@ export const api = {
     contentType?: InfluContentType;
     category?: PostContentCategory;
     externalSourceUrl?: string;
+    priceHtg?: number;
+    autoPromote?: boolean;
   }) =>
-    apiFetch<{ post: InfluNetworkPost }>('/api/influ-network/posts', {
+    apiFetch<{
+      post: InfluNetworkPost;
+      promotionCampaign?: PromotionCampaignRecord | null;
+      creditsBalance?: number;
+    }>('/api/influ-network/posts', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  getPublicPaymentConfig: () =>
+    apiFetch<{ paymentConfig: PaymentConfig }>('/api/payments/public-config'),
+
+  checkoutPostMonetization: (
+    postId: string,
+    payload: {
+      txType: ContentMonetizationTxType;
+      paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash';
+      amountHtg?: number;
+      buyerName?: string;
+      payerPhone?: string;
+      referenceCode?: string;
+      note?: string;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      mode: 'redirect' | 'manual_pending';
+      provider: 'tranzak_api' | 'moncash_api' | 'manual';
+      redirectUrl?: string | null;
+      requestId?: string | null;
+      orderId?: string | null;
+      transaction: ContentTransactionRecord;
+    }>(`/api/influ-network/posts/${encodeURIComponent(postId)}/checkout`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyPostMonetizationPayment: (
+    postId: string,
+    payload: { txId: string; transactionId?: string }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      status: string;
+      transaction: ContentTransactionRecord;
+      post: InfluNetworkPost | null;
+    }>(`/api/influ-network/posts/${encodeURIComponent(postId)}/verify-payment`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getCreatorWallet: () =>
+    apiFetch<{ wallet: CreatorWalletSummary }>('/api/creator/wallet'),
+
+  updateCreatorPayoutAccount: (payload: {
+    payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak';
+    payoutAccount: string;
+  }) =>
+    apiFetch<{ ok: boolean; wallet: CreatorWalletSummary }>('/api/creator/wallet/payout-account', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  requestCreatorWithdrawal: (payload: {
+    amountHtg: number;
+    payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak';
+    payoutAccount?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      withdrawal: CreatorWithdrawalRecord;
+      wallet: CreatorWalletSummary;
+    }>('/api/creator/wallet/withdraw', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getCreditPricing: () =>
+    apiFetch<{
+      pricing: CreditPricingConfig;
+      creditsBalance?: number;
+      totalCreditsPurchased?: number;
+      totalCreditsSpent?: number;
+      isExemptSuperAdmin?: boolean;
+      creditTransactions?: CreditTransactionRecord[];
+    }>('/api/credits/pricing'),
+
+  createCreditCheckout: (payload: {
+    packsCount: number;
+    paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash';
+    payerPhone?: string;
+    referenceCode?: string;
+    manualTransfer?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      mode: 'redirect' | 'manual_pending';
+      provider: 'tranzak_api' | 'moncash_api' | 'manual';
+      orderId?: string;
+      requestId?: string;
+      redirectUrl?: string;
+      transaction: CreditTransactionRecord;
+      message?: string;
+    }>('/api/credits/checkout', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyCreditPayment: (payload: {
+    txId?: string;
+    orderId?: string;
+    requestId?: string;
+    transactionId?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      transaction?: CreditTransactionRecord;
+      wallet: CreatorWalletSummary;
+    }>('/api/credits/verify-payment', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminCreditPricing: (payload: Partial<CreditPricingConfig>) =>
+    apiFetch<{ ok: boolean; pricing: CreditPricingConfig }>('/api/admin/credits-pricing', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adjustAdminUserCredits: (
+    userId: string,
+    payload: { mode: 'add' | 'deduct' | 'set'; creditsAmount: number; note?: string }
+  ) =>
+    apiFetch<{ ok: boolean; balanceAfter: number; transaction: CreditTransactionRecord }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/credits`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  reviewAdminCreditTransaction: (txId: string, action: 'approve' | 'reject') =>
+    apiFetch<{ ok: boolean; transaction: CreditTransactionRecord }>(
+      `/api/admin/credit-transactions/${encodeURIComponent(txId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      }
+    ),
 
   likeInfluNetworkPost: (id: string) =>
     apiFetch<{ active: boolean; likesCount: number; resharesCount: number }>(
@@ -970,8 +1306,221 @@ export const api = {
       body: JSON.stringify(rates),
     }),
 
+  getKryptinfluWallet: () =>
+    apiFetch<{ wallet: KryptinfluWalletSummary }>('/api/admin/kryptinflu-wallet'),
+
+  claimKryptinfluWallet: (payload?: { amountHtg?: number; note?: string }) =>
+    apiFetch<{ ok: boolean; entry: KryptinfluLedgerEntry; wallet: KryptinfluWalletSummary }>(
+      '/api/admin/kryptinflu-wallet/claim',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      }
+    ),
+
+  withdrawKryptinfluWallet: (payload: {
+    amountKri: number;
+    payoutMethod: 'Tranzak' | 'MonCash' | 'NatCash' | 'DirectVault';
+    payoutAccount?: string;
+    note?: string;
+  }) =>
+    apiFetch<{ ok: boolean; entry: KryptinfluLedgerEntry; wallet: KryptinfluWalletSummary }>(
+      '/api/admin/kryptinflu-wallet/withdraw',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  resolveKryptinfluWithdrawal: (entryId: string, action: 'settle' | 'cancel') =>
+    apiFetch<{ ok: boolean; entry: KryptinfluLedgerEntry; wallet: KryptinfluWalletSummary }>(
+      `/api/admin/kryptinflu-wallet/withdrawals/${encodeURIComponent(entryId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      }
+    ),
+
+  reviewAdminContentTransaction: (txId: string, decision: 'approve' | 'reject') =>
+    apiFetch<{ ok: boolean; transaction: ContentTransactionRecord }>(
+      `/api/admin/content-transactions/${encodeURIComponent(txId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      }
+    ),
+
+  resolveAdminCreatorWithdrawal: (
+    withdrawalId: string,
+    payload: { action: 'paid' | 'reject'; payoutReference?: string; adminNote?: string }
+  ) =>
+    apiFetch<{ ok: boolean; withdrawal: CreatorWithdrawalRecord }>(
+      `/api/admin/creator-withdrawals/${encodeURIComponent(withdrawalId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateAdminRealMonetizationSettings: (payload: {
+    creatorSharePercent?: number;
+    adsensePublisherId?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      creatorSharePercent: number;
+      adsensePublisherId: string;
+      paymentConfig: PaymentConfig;
+    }>('/api/admin/monetization/real-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getInfluDmThreads: () =>
+    apiFetch<{ threads: InfluDmThread[] }>('/api/influ-network/dm/threads'),
+
+  getInfluDmRecipients: () =>
+    apiFetch<{ recipients: InfluDmRecipient[] }>('/api/influ-network/dm/recipients'),
+
+  startInfluDmThread: (target: string | { postId?: string; recipientUserId?: string }) => {
+    const body = typeof target === 'string' ? { postId: target } : target;
+    return apiFetch<{ thread: InfluDmThread }>('/api/influ-network/dm/threads', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getInfluDmMessages: (threadId: string) =>
+    apiFetch<{ thread: InfluDmThread; messages: InfluDmMessage[] }>(
+      `/api/influ-network/dm/threads/${encodeURIComponent(threadId)}/messages`
+    ),
+
+  sendInfluDmMessage: (threadId: string, body: string) =>
+    apiFetch<{ thread: InfluDmThread; message: InfluDmMessage }>(
+      `/api/influ-network/dm/threads/${encodeURIComponent(threadId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      }
+    ),
+
+  blockInfluDmThread: (threadId: string) =>
+    apiFetch<{ ok: boolean; thread: InfluDmThread }>(
+      `/api/influ-network/dm/threads/${encodeURIComponent(threadId)}/block`,
+      { method: 'POST' }
+    ),
+
+  unblockInfluDmThread: (threadId: string) =>
+    apiFetch<{ ok: boolean; thread: InfluDmThread }>(
+      `/api/influ-network/dm/threads/${encodeURIComponent(threadId)}/unblock`,
+      { method: 'POST' }
+    ),
+
+  reportInfluAbuse: (payload: {
+    targetType: 'post' | 'comment' | 'dm_thread' | 'dm_message';
+    targetId: string;
+    reason: InfluSafetyCategory;
+    details?: string;
+  }) =>
+    apiFetch<{ ok: boolean; report: InfluAbuseReport }>('/api/influ-network/report', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resolveAdminInfluReport: (reportId: string, status: 'resolved' | 'dismissed') =>
+    apiFetch<{ ok: boolean; report: InfluAbuseReport }>(
+      `/api/admin/influ-network/reports/${encodeURIComponent(reportId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      }
+    ),
+
+  unrestrictAdminInfluUser: (userId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/influ-network/users/${encodeURIComponent(userId)}/unrestrict`,
+      { method: 'POST' }
+    ),
+
   deleteAdminInfluPost: (postId: string) =>
     apiFetch<{ ok: boolean }>(`/api/admin/influ-network/posts/${encodeURIComponent(postId)}`, {
       method: 'DELETE',
     }),
+
+  getAdminAds: () => apiFetch<{ ads: AdPlacement[] }>('/api/admin/ads'),
+
+  createAdminAd: (payload: {
+    title: string;
+    description: string;
+    ctaLabel?: string;
+    targetUrl: string;
+    imageUrl?: string;
+    videoUrl?: string;
+    sponsorName?: string;
+    placement?: AdPlacement['placement'];
+    active?: boolean;
+  }) =>
+    apiFetch<{ ad: AdPlacement }>('/api/admin/ads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminAd: (
+    adId: string,
+    payload: Partial<
+      Pick<AdPlacement, 'title' | 'description' | 'ctaLabel' | 'targetUrl' | 'imageUrl' | 'videoUrl' | 'sponsorName' | 'placement' | 'active'>
+    >
+  ) =>
+    apiFetch<{ ad: AdPlacement }>(`/api/admin/ads/${encodeURIComponent(adId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAdminAd: (adId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/admin/ads/${encodeURIComponent(adId)}`, {
+      method: 'DELETE',
+    }),
+
+  updateChristmasConfig: (payload: Partial<ChristmasPromoConfig>) =>
+    apiFetch<{ ok: boolean; config: ChristmasPromoConfig }>('/api/admin/christmas-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getMyAdRequests: () => apiFetch<{ requests: AdCampaignRequest[] }>('/api/ad-requests/mine'),
+
+  submitAdRequest: (payload: {
+    advertiserName: string;
+    contactEmail: string;
+    contactPhone: string;
+    companyWebsite?: string;
+    mediaType: 'video' | 'image' | 'both';
+    desiredPlacement: AdPlacement['placement'];
+    durationDays: number;
+    proposedBudgetHtg: number;
+    targetUrl?: string;
+    mediaUrl?: string;
+    campaignSummary: string;
+    acceptedAllTerms: boolean;
+    acceptedTermsCount: number;
+    signatureName: string;
+  }) =>
+    apiFetch<{ ok: boolean; request: AdCampaignRequest }>('/api/ad-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAdminAdRequests: () => apiFetch<{ requests: AdCampaignRequest[] }>('/api/admin/ad-requests'),
+
+  reviewAdminAdRequest: (
+    requestId: string,
+    payload: { status: AdRequestStatus; adminNote?: string }
+  ) =>
+    apiFetch<{ ok: boolean; request: AdCampaignRequest }>(
+      `/api/admin/ad-requests/${encodeURIComponent(requestId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
 };

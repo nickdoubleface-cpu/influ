@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Snowflake,
   Zap,
 } from 'lucide-react';
 import { TranslationDict } from '../i18n';
@@ -24,6 +25,7 @@ import {
   FacebookPageInfo,
   PLAN_CATALOG,
   SocialPlatform,
+  SubscriptionPlanId,
   UserProfile,
 } from '../types';
 import { CURRENCY_CONVERSION_NOTE, formatMultiCurrency } from '../utils/currency';
@@ -33,6 +35,7 @@ import {
   getPlatformSpecSafe,
   getUserAllowedPlatforms,
   hasFullPlanAccess,
+  isChristmasPlanActive,
 } from '../utils/planAccess';
 import { NativeNetworkAuthModal } from './NativeNetworkAuthModal';
 import { getPlatformColorClass, PlatformIcon } from './PlatformIcon';
@@ -50,7 +53,7 @@ interface ConnectedAccountsHubProps {
   onAllAccountsUpdated: (accounts: ConnectedAccount[]) => void;
   onRefreshAccounts: () => void;
   onNavigateProfileHub: () => void;
-  onOpenPlanModal?: (highlight?: 'starter_500' | 'pro_1000') => void;
+  onOpenPlanModal?: (highlight?: Exclude<SubscriptionPlanId, 'none'>) => void;
 }
 
 export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
@@ -131,12 +134,18 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   const allAvailablePlatforms = getAllAvailablePlatforms(customNetworks);
   const allowedPlatforms = getUserAllowedPlatforms(user, disabledPlatforms, customNetworks);
   const allowedSet = new Set(allowedPlatforms);
+  const isAdminUser = user?.role === 'super_admin' || user?.role === 'admin';
+  const networksLockedForChristmas = !isAdminUser;
   const isAdminOrVip =
-    user?.role === 'super_admin' || user?.role === 'admin' || Boolean(user?.isVip);
+    isAdminUser || Boolean(user?.isVip);
   const fullAccess = hasFullPlanAccess(user);
 
   const openConnectFlow = (platform: SocialPlatform) => {
     setErrorMsg(null);
+    if (networksLockedForChristmas) {
+      setErrorMsg('Bouton rezo yo fèmen nan Mòd Nwèl la. Tout sèvis yo ap disponib biento.');
+      return;
+    }
     if (isVisitor) {
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman). Chanje estati sou Creator pou konekte rezo.');
       return;
@@ -150,6 +159,10 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
 
   const handleDiscoverByEmail = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (networksLockedForChristmas) {
+      setErrorMsg('Bouton rezo yo fèmen nan Mòd Nwèl la. Tout sèvis yo ap disponib biento.');
+      return;
+    }
     if (isVisitor) {
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman). Chanje estati sou Creator pou eskane kont.');
       return;
@@ -169,6 +182,10 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleLaunchDiscoveryOAuth = (platform: SocialPlatform, oauthUrl: string | null) => {
+    if (networksLockedForChristmas) {
+      setErrorMsg('Bouton rezo yo fèmen nan Mòd Nwèl la. Tout sèvis yo ap disponib biento.');
+      return;
+    }
     if (isVisitor) {
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman). Chanje estati sou Creator pou konekte rezo.');
       return;
@@ -185,6 +202,10 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleConnectAll = async () => {
+    if (networksLockedForChristmas) {
+      setErrorMsg('Bouton rezo yo fèmen nan Mòd Nwèl la. Tout sèvis yo ap disponib biento.');
+      return;
+    }
     if (isVisitor) {
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman). Chanje estati sou Creator pou konekte tout rezo.');
       return;
@@ -209,6 +230,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleSelectFacebookPage = async (pageId: string) => {
+    if (networksLockedForChristmas) return;
     setSwitchingPage(true);
     setErrorMsg(null);
     try {
@@ -223,6 +245,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleSyncFacebookAccounts = async () => {
+    if (networksLockedForChristmas) return;
     setSyncingPages(true);
     setErrorMsg(null);
     setFbSyncStatus(null);
@@ -232,7 +255,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
       if (res.account) {
         onAccountUpdated(res.account);
       }
-      setFbSyncStatus(`Synced ${res.pages.length} Facebook Page(s).`);
+      setFbSyncStatus(`${res.pages.length} Paj Facebook aktyalize.`);
     } catch (err: any) {
       setErrorMsg(err.message);
     } finally {
@@ -241,6 +264,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleLinkInstagramBusiness = async (pageId: string) => {
+    if (networksLockedForChristmas) return;
     setLinkingIgBusiness(true);
     setErrorMsg(null);
     setFbSyncStatus(null);
@@ -251,7 +275,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
         onAccountUpdated(res.instagramAccount);
       }
       setFbSyncStatus(
-        `Linked Instagram Business (${res.instagram_business_account.username})`
+        `Instagram Business konekte (${res.instagram_business_account.username})`
       );
     } catch (err: any) {
       setErrorMsg(err.message);
@@ -261,6 +285,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleVerifyInstagramProfessional = async () => {
+    if (networksLockedForChristmas) return;
     setVerifyingIg(true);
     setErrorMsg(null);
     try {
@@ -284,6 +309,10 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
   };
 
   const handleDisconnect = async (platform: SocialPlatform) => {
+    if (networksLockedForChristmas) {
+      setErrorMsg('Bouton rezo yo fèmen nan Mòd Nwèl la. Tout sèvis yo ap disponib biento.');
+      return;
+    }
     if (isVisitor) {
       setErrorMsg('Ou nan mòd Visitor (lekti sèlman).');
       return;
@@ -316,23 +345,54 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            disabled={networksLockedForChristmas}
             onClick={onNavigateProfileHub}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{t.editNetworkBtn}</span>
+            {networksLockedForChristmas ? (
+              <Lock className="w-3.5 h-3.5 text-rose-500" />
+            ) : (
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            )}
+            <span>{networksLockedForChristmas ? 'Fèmen · Mòd Nwèl' : t.editNetworkBtn}</span>
           </button>
           <button
             type="button"
-            disabled={connectingAll}
+            disabled={networksLockedForChristmas || connectingAll}
             onClick={handleConnectAll}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            <Zap className="w-3.5 h-3.5" />
-            <span>{connectingAll ? 'Connecting...' : t.connectAllNetworks}</span>
+            {networksLockedForChristmas ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : (
+              <Zap className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {networksLockedForChristmas
+                ? 'Fèmen · Mòd Nwèl'
+                : connectingAll
+                  ? 'Koneksyon...'
+                  : t.connectAllNetworks}
+            </span>
           </button>
         </div>
       </div>
+
+      {networksLockedForChristmas && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-950/20 p-4 flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+            <Snowflake className="w-4 h-4" />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+              Mòd Nwèl Aktif — Bouton Rezo yo Fèmen · Tout Sèvis yo Ap Disponib Biento
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Pandan peryòd Nwèl la, koneksyon dirèk ak paramèt rezo sosyal yo fèmen pou itilizatè yo. Ou ka pibliye kontni ou kounye a sou Rezo INFLU, Google ak fil aktyalite piblik yo pandan tout sèvis konplè yo ap prepare pou ouvri biento.
+            </p>
+          </div>
+        </div>
+      )}
 
       {errorMsg && !modalPlatform && (
         <div className="px-4 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-500">
@@ -340,7 +400,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
         </div>
       )}
 
-      {/* Subscription Plan Banner (500 Gdes vs 1,000 Gdes + Multi-Currency) */}
+      {/* Subscription Plan Banner (Plan Nwèl Gratis vs 1,000 Gdes vs 2,000 Gdes + USD) */}
       <div className="bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-500 shrink-0">
@@ -357,16 +417,20 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                       ? `${PLAN_CATALOG[user.subscriptionPlan].name} (${formatMultiCurrency(PLAN_CATALOG[user.subscriptionPlan].priceHtg).fullText})`
                       : 'Pa gen plan abònman aktif'}
               </span>
-              <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                {allowedPlatforms.length}/{allAvailablePlatforms.length} Rezo Otorize
+              <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">
+                {networksLockedForChristmas
+                  ? '· Mòd Nwèl · Sèvis Rezo Biento'
+                  : `· ${allowedPlatforms.length}/${allAvailablePlatforms.length} Rezo Otorize`}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {fullAccess
                 ? 'Foul aksè aktif: tout rezo yo (ak nouvo rezo admin ajoute), Live Streaming, ak Pwomosyon Otomatik debloke.'
-                : user?.subscriptionPlan === 'starter_500' && user.subscriptionStatus === 'active'
-                  ? `Plan ${formatMultiCurrency(500).fullText} bay piblikasyon konteni sèlman sou YouTube, X ak Twitch. Pase nan ${formatMultiCurrency(1000).fullText} pou Live + Pwomosyon + tout rezo yo.`
-                  : `Chwazi ${formatMultiCurrency(500).fullText} (YouTube, X, Twitch) oswa ${formatMultiCurrency(1000).fullText} (Full Access).`}
+                : isChristmasPlanActive(user)
+                  ? 'Plan Nwèl Gratis (Desanm) aktif: pibliye sou Rezo INFLU, Google, ak fil aktyalite Facebook & rezo piblik yo. Tout sèvis rezo dirèk yo ap disponib biento apre Nwèl la.'
+                  : user?.subscriptionPlan === 'starter_500' && user.subscriptionStatus === 'active'
+                    ? `Plan ${formatMultiCurrency(1000).fullText} bay piblikasyon konteni sèlman sou YouTube, X ak Twitch + Rezo INFLU. Pase nan ${formatMultiCurrency(2000).fullText} pou Live + Pwomosyon + tout rezo yo.`
+                    : `Chwazi Plan Nwèl Gratis ($0.00 · Pataje APK), ${formatMultiCurrency(1000).fullText}, oswa ${formatMultiCurrency(2000).fullText} (Full Access).`}
             </p>
             <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
               {CURRENCY_CONVERSION_NOTE}
@@ -378,7 +442,11 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
           <button
             type="button"
             onClick={() =>
-              onOpenPlanModal(user?.subscriptionPlan === 'starter_500' ? 'pro_1000' : 'starter_500')
+              onOpenPlanModal(
+                user?.subscriptionPlan === 'starter_500' || isChristmasPlanActive(user)
+                  ? 'pro_1000'
+                  : 'christmas_apk'
+              )
             }
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold whitespace-nowrap transition-colors"
           >
@@ -387,8 +455,10 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
               {user?.subscriptionPlan === 'pro_1000' && user.subscriptionStatus === 'active'
                 ? 'Jere Plan'
                 : user?.subscriptionPlan === 'starter_500'
-                  ? 'Upgrade a 1,000 Gdes ($1.43 USD)'
-                  : 'Chwazi Plan'}
+                  ? 'Upgrade a 2,000 Gdes ($2.86 USD)'
+                  : isChristmasPlanActive(user)
+                    ? 'Chwazi Plan (1,000 / 2,000 Gdes)'
+                    : 'Chwazi Plan'}
             </span>
           </button>
         )}
@@ -403,10 +473,12 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Email Portal Account Discovery
+                Rechèch Kont pa Imèl
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Use your signed-in email to scan your channels (YouTube, Facebook Pages, Instagram, Pinterest) and connect across all {allAvailablePlatforms.length} networks.
+                {networksLockedForChristmas
+                  ? 'Fonksyon sa a fèmen nan Mòd Nwèl la epi li ap disponib biento ak tout sèvis yo.'
+                  : `Itilize imèl ou konekte a pou chèche chanèl ou yo (YouTube, Paj Facebook, Instagram, Pinterest) sou tout ${allAvailablePlatforms.length} rezo yo.`}
               </p>
             </div>
           </div>
@@ -414,18 +486,29 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
           <form onSubmit={handleDiscoverByEmail} className="flex items-center gap-2 w-full sm:w-auto">
             <input
               type="email"
+              disabled={networksLockedForChristmas}
               value={portalEmail}
               onChange={(e) => setPortalEmail(e.target.value)}
               placeholder="creator@email.com"
-              className="flex-1 sm:w-64 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="flex-1 sm:w-64 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <button
               type="submit"
-              disabled={discovering}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+              disabled={networksLockedForChristmas || discovering}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold whitespace-nowrap transition-colors"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${discovering ? 'animate-spin' : ''}`} />
-              <span>{discovering ? 'Scanning...' : 'Find Accounts'}</span>
+              {networksLockedForChristmas ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : (
+                <RefreshCw className={`w-3.5 h-3.5 ${discovering ? 'animate-spin' : ''}`} />
+              )}
+              <span>
+                {networksLockedForChristmas
+                  ? 'Fèmen · Mòd Nwèl'
+                  : discovering
+                    ? 'Ap chèche...'
+                    : 'Jwenn Kont yo'}
+              </span>
             </button>
           </form>
         </div>
@@ -434,7 +517,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-600 dark:text-slate-300">
-                Portal scan for <span className="font-mono font-semibold text-indigo-500">{discoveryResult.email}</span>: {discoveryResult.items.filter((i) => i.connected).length}/{discoveryResult.items.length} connected · {discoveryResult.discoveredLiveCount} channel(s) synced
+                Rezilta pou <span className="font-mono font-semibold text-indigo-500">{discoveryResult.email}</span>: {discoveryResult.items.filter((i) => i.connected).length}/{discoveryResult.items.length} konekte · {discoveryResult.discoveredLiveCount} chanèl jwenn
               </span>
             </div>
 
@@ -461,14 +544,23 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                       </div>
                     </div>
 
-                    {item.oauthUrl ? (
+                    {networksLockedForChristmas ? (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-400 cursor-not-allowed whitespace-nowrap shrink-0"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>Fèmen</span>
+                      </button>
+                    ) : item.oauthUrl ? (
                       <button
                         type="button"
                         onClick={() => handleLaunchDiscoveryOAuth(item.platform, item.oauthUrl)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
                       >
                         <ShieldCheck className="w-3 h-3" />
-                        <span>{item.connected ? 'Re-Sync' : 'Connect'}</span>
+                        <span>{item.connected ? 'Aktyalize' : 'Konekte'}</span>
                       </button>
                     ) : (
                       <button
@@ -476,7 +568,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                         onClick={() => openConnectFlow(item.platform)}
                         className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
-                        {item.connected ? 'Edit' : 'Connect'}
+                        {item.connected ? 'Modifye' : 'Konekte'}
                       </button>
                     )}
                   </div>
@@ -527,7 +619,11 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                           ·
                         </span>
                         <span className="text-slate-500 dark:text-slate-400">
-                          {isEnvReady ? '1-Click Sign-In' : 'Ready'}
+                          {networksLockedForChristmas
+                            ? 'Mòd Nwèl · Biento'
+                            : isEnvReady
+                              ? 'Disponib'
+                              : 'Prè'}
                         </span>
                         {acc.connected && (
                           <>
@@ -540,7 +636,7 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                               }`}
                             >
                               <Link2 className="w-3 h-3" />
-                              <span>{acc.bridgeEnabled ? 'Linked to Influ' : 'Paused'}</span>
+                              <span>{acc.bridgeEnabled ? 'Konekte ak Influ' : 'An poz'}</span>
                             </span>
                           </>
                         )}
@@ -585,21 +681,21 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                           </label>
                           <button
                             type="button"
-                            disabled={syncingPages}
+                            disabled={networksLockedForChristmas || syncingPages}
                             onClick={handleSyncFacebookAccounts}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <RefreshCw className={`w-3 h-3 ${syncingPages ? 'animate-spin' : ''}`} />
-                            <span>Sync Pages</span>
+                            <span>{networksLockedForChristmas ? 'Fèmen' : 'Aktyalize Paj yo'}</span>
                           </button>
                         </div>
 
                         {fbPages.length > 0 && (
                           <select
-                            disabled={switchingPage}
+                            disabled={networksLockedForChristmas || switchingPage}
                             value={fbPages.find((p) => p.isActive)?.pageId || fbPages[0].pageId}
                             onChange={(e) => handleSelectFacebookPage(e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           >
                             {fbPages.map((page) => (
                               <option key={page.pageId} value={page.pageId}>
@@ -622,12 +718,18 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                               </span>
                               <button
                                 type="button"
-                                disabled={linkingIgBusiness}
+                                disabled={networksLockedForChristmas || linkingIgBusiness}
                                 onClick={() => handleLinkInstagramBusiness(targetPageId)}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                               >
                                 <Link2 className="w-3 h-3" />
-                                <span>{linkingIgBusiness ? 'Linking...' : 'Link IG Business'}</span>
+                                <span>
+                                  {networksLockedForChristmas
+                                    ? 'Fèmen'
+                                    : linkingIgBusiness
+                                      ? 'Koneksyon...'
+                                      : 'Konekte IG Business'}
+                                </span>
                               </button>
                             </div>
                           );
@@ -676,12 +778,18 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                       {acc.connected && (
                         <button
                           type="button"
-                          disabled={verifyingIg}
+                          disabled={networksLockedForChristmas || verifyingIg}
                           onClick={handleVerifyInstagramProfessional}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <RefreshCw className={`w-3 h-3 ${verifyingIg ? 'animate-spin' : ''}`} />
-                          <span>{verifyingIg ? 'Verifikasyon...' : 'Verifye Mòd Creator/Business'}</span>
+                          <span>
+                            {networksLockedForChristmas
+                              ? 'Fèmen · Mòd Nwèl'
+                              : verifyingIg
+                                ? 'Verifikasyon...'
+                                : 'Verifye Mòd Creator/Business'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -735,10 +843,23 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
 
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {acc.connected ? 'Prè pou pibliye' : 'Koneksyon rapid'}
+                  {networksLockedForChristmas
+                    ? 'Sèvis ap disponib biento'
+                    : acc.connected
+                      ? 'Prè pou pibliye'
+                      : 'Koneksyon rapid'}
                 </span>
 
-                {!isAllowed ? (
+                {networksLockedForChristmas ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs font-semibold cursor-not-allowed whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Fèmen · Biento (Mòd Nwèl)</span>
+                  </button>
+                ) : !isAllowed ? (
                   <button
                     type="button"
                     disabled={isGloballyDisabled}
@@ -752,9 +873,9 @@ export const ConnectedAccountsHub: React.FC<ConnectedAccountsHubProps> = ({
                     <Lock className="w-3.5 h-3.5" />
                     <span>
                       {isGloballyDisabled
-                        ? 'Disabled by Admin'
+                        ? 'Fèmen pa Admin'
                         : user?.subscriptionPlan === 'starter_500'
-                          ? 'Plan Pro (1,000 Gdes)'
+                          ? 'Plan Pro (2,000 Gdes)'
                           : 'Chwazi Plan'}
                     </span>
                   </button>

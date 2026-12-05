@@ -19,6 +19,7 @@ import {
   Rocket,
   Send,
   Sliders,
+  Snowflake,
   Sparkles,
   Square,
   Trash2,
@@ -30,6 +31,7 @@ import { TranslationDict } from '../i18n';
 import { api } from '../lib/api';
 import {
   ConnectedAccount,
+  CreditPricingConfig,
   CustomNetworkDefinition,
   FacebookBroadcastErrorItem,
   FacebookEncoderSettingsResult,
@@ -38,6 +40,7 @@ import {
   LiveStreamSession,
   PromotionCampaignRecord,
   SocialPlatform,
+  SubscriptionPlanId,
   UserProfile,
 } from '../types';
 import { CURRENCY_CONVERSION_NOTE, formatMultiCurrency } from '../utils/currency';
@@ -47,6 +50,7 @@ import {
   getCompatiblePlatformsForMode,
   getPlatformSpecSafe,
   getUserAllowedPlatforms,
+  isChristmasPlanActive,
 } from '../utils/planAccess';
 import { getPlatformColorClass, PlatformIcon } from './PlatformIcon';
 import type { WorkspaceStatusMode } from './UserDashboard';
@@ -58,8 +62,13 @@ interface LiveStudioProps {
   customNetworks?: CustomNetworkDefinition[];
   disabledPlatforms?: SocialPlatform[];
   workspaceStatus?: WorkspaceStatusMode;
+  creditsBalance?: number;
+  creditPricing?: CreditPricingConfig | null;
+  onCreditsBalanceChange?: (newBalance: number) => void;
+  onOpenCreditTopup?: () => void;
+  onNavigateFeed?: () => void;
   onPromotionCreated?: (campaign: PromotionCampaignRecord) => void;
-  onOpenPlanModal?: (highlight?: 'starter_500' | 'pro_1000') => void;
+  onOpenPlanModal?: (highlight?: Exclude<SubscriptionPlanId, 'none'>) => void;
   onNavigateAccounts: () => void;
   onUserUpdated?: (user: UserProfile) => void;
   onInfluPublished?: () => void;
@@ -73,14 +82,6 @@ interface ChatMessage {
   timestamp: string;
 }
 
-const INCOMING_CHAT_SAMPLES: Array<{ platform: SocialPlatform; author: string; message: string }> = [
-  { platform: 'youtube', author: 'Marcus Vance', message: 'Audio levels sound crisp! What key light diffuser is that?' },
-  { platform: 'twitch', author: 'kairo_dev', message: 'Watching from Berlin — multi-stream latency is super clean today.' },
-  { platform: 'instagram', author: 'elena.visuals', message: 'Love the framing! Can you share the camera lens specs?' },
-  { platform: 'facebook', author: 'Studio Craft Group', message: 'Are you recording locally in 4K at the same time?' },
-  { platform: 'youtube', author: 'Devon Park', message: 'Drop the studio workflow breakdown when you get a sec!' },
-];
-
 export const LiveStudio: React.FC<LiveStudioProps> = ({
   accounts,
   user,
@@ -88,18 +89,27 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   customNetworks = [],
   disabledPlatforms = [],
   workspaceStatus = 'creator',
+  creditsBalance = 0,
+  creditPricing,
+  onCreditsBalanceChange,
+  onOpenCreditTopup,
+  onNavigateFeed,
   onPromotionCreated,
   onOpenPlanModal,
   onNavigateAccounts,
   onUserUpdated,
   onInfluPublished,
 }) => {
+  const isSuperAdmin = user.role === 'super_admin';
+  const liveRoleCosts =
+    user.role === 'admin' ? creditPricing?.otherAdminCosts : creditPricing?.creatorCosts;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const isVisitor = workspaceStatus === 'visitor';
   const canLiveAndPromote = canUseLiveAndPromote(user);
-  const hasInfluAccess = user.role === 'super_admin' || Boolean(user.canPublishToInflu);
+  const hasInfluAccess =
+    user.role === 'super_admin' || Boolean(user.canPublishToInflu) || isChristmasPlanActive(user);
   const [publishToInflu, setPublishToInflu] = useState<boolean>(user.role === 'super_admin');
   const [requestingAdmission, setRequestingAdmission] = useState(false);
   const [admissionReason, setAdmissionReason] = useState('');
@@ -128,23 +138,8 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
   const [copiedField, setCopiedField] = useState<'url' | 'key' | null>(null);
   const [rotatingKey, setRotatingKey] = useState(false);
 
-  // Unified Live Chat state
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: 'chat_init_1',
-      platform: 'youtube',
-      author: 'Alex Rivera',
-      message: 'Waiting in the lobby — excited for today’s multi-platform session!',
-      timestamp: '10:42',
-    },
-    {
-      id: 'chat_init_2',
-      platform: 'instagram',
-      author: 'nora.frames',
-      message: 'Ready whenever you go live!',
-      timestamp: '10:44',
-    },
-  ]);
+  // Unified Live Chat state (persisted in SQLite + synced from Facebook Live Graph API)
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [broadcastRelays, setBroadcastRelays] = useState<
@@ -418,8 +413,24 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         if (valid.length > 0) setSelectedPlatforms(valid);
         if (liveSession.status === 'live') {
           setIsLive(true);
-          setViewerCount(liveSession.peakViewers || 42);
+          setViewerCount(liveSession.peakViewers || 0);
         }
+        api
+          .getLiveChat({ liveStreamId: liveSession.id })
+          .then((res) => {
+            if (!mounted) return;
+            setChatMessages(
+              res.messages.map((m) => ({
+                id: m.id,
+                platform: m.platform as SocialPlatform | 'host',
+                author: m.author,
+                message: m.message,
+                timestamp: m.timestamp,
+              }))
+            );
+            setViewerCount(res.activeViewers);
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     return () => {
@@ -436,37 +447,42 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     };
   }, []);
 
-  // Live broadcast timer + simulated multi-platform viewer & chat activity
+  // Live broadcast timer + real viewer count & chat sync from server / Facebook Live comments
   useEffect(() => {
     if (!isLive) return;
     const timer = setInterval(() => {
       setElapsedSeconds((s) => s + 1);
-      setViewerCount((v) => Math.max(18, v + Math.floor(Math.random() * 5) - 1));
     }, 1000);
 
-    const chatTimer = setInterval(() => {
-      const sample = INCOMING_CHAT_SAMPLES[Math.floor(Math.random() * INCOMING_CHAT_SAMPLES.length)];
-      const now = new Date();
-      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      setChatMessages((prev) => [
-        ...prev.slice(-30),
-        {
-          id: `chat_${Date.now()}_${Math.random()}`,
-          platform: selectedPlatforms.includes(sample.platform)
-            ? sample.platform
-            : selectedPlatforms[0] || sample.platform,
-          author: sample.author,
-          message: sample.message,
-          timestamp: timeStr,
-        },
-      ]);
-    }, 5500);
+    const syncRealLive = () => {
+      api
+        .getLiveChat({
+          liveStreamId: session?.id,
+          facebookLiveVideoId: activeFbBroadcast?.id,
+        })
+        .then((res) => {
+          setViewerCount(res.activeViewers);
+          setChatMessages(
+            res.messages.map((m) => ({
+              id: m.id,
+              platform: m.platform as SocialPlatform | 'host',
+              author: m.author,
+              message: m.message,
+              timestamp: m.timestamp,
+            }))
+          );
+        })
+        .catch(() => {});
+    };
+
+    syncRealLive();
+    const chatTimer = setInterval(syncRealLive, 3000);
 
     return () => {
       clearInterval(timer);
       clearInterval(chatTimer);
     };
-  }, [isLive, selectedPlatforms]);
+  }, [isLive, session?.id, activeFbBroadcast?.id]);
 
   const startCameraPreview = async () => {
     setMediaError(null);
@@ -609,16 +625,28 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
       setStatusMessage('Chwazi omwen yon rezo pou Live oswa aktive Rezo INFLU.');
       return;
     }
+    const liveCost =
+      (liveRoleCosts?.startLive ?? 5) +
+      (autoPromoteLive ? liveRoleCosts?.autoPromote ?? 4 : 0);
+    if (!isSuperAdmin && creditsBalance < liveCost) {
+      setStatusMessage(
+        `Ou pa gen kredi ase (${creditsBalance} Kredi) pou lanse Live sa a (${liveCost} Kredi nesesè). Rechaje bous kredi ou oswa gade fil aktyalite a sèlman.`
+      );
+      return;
+    }
     setIsStarting(true);
     setStatusMessage(null);
     try {
-      const { liveSession, broadcastResults, promotionCampaign, influNetworkPost } =
+      const { liveSession, broadcastResults, promotionCampaign, influNetworkPost, creditsBalance: nextCredits } =
         await api.startLive({
           title: title.trim() || 'Live Multi-Stream',
           platforms: selectedPlatforms,
           autoPromote: autoPromoteLive,
           publishToInflu: willPublishToInflu,
         });
+      if (typeof nextCredits === 'number') {
+        onCreditsBalanceChange?.(nextCredits);
+      }
       setSession(liveSession);
       setBroadcastRelays(Array.isArray(broadcastResults) ? broadcastResults : []);
       if (promotionCampaign) {
@@ -632,7 +660,25 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
       }
       setIsLive(true);
       setElapsedSeconds(0);
-      setViewerCount(42);
+      setViewerCount(0);
+      api
+        .getLiveChat({
+          liveStreamId: liveSession.id,
+          facebookLiveVideoId: activeFbBroadcast?.id,
+        })
+        .then((res) => {
+          setViewerCount(res.activeViewers);
+          setChatMessages(
+            res.messages.map((m) => ({
+              id: m.id,
+              platform: m.platform as SocialPlatform | 'host',
+              author: m.author,
+              message: m.message,
+              timestamp: m.timestamp,
+            }))
+          );
+        })
+        .catch(() => {});
       setStatusMessage(
         `Broadcasting simultaneously to ${
           [
@@ -642,6 +688,9 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         }.`
       );
     } catch (err: any) {
+      if (typeof err?.balanceCredits === 'number') {
+        onCreditsBalanceChange?.(err.balanceCredits);
+      }
       setStatusMessage(err.message);
     } finally {
       setIsStarting(false);
@@ -663,22 +712,30 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     }
   };
 
-  const handleSendChat = (e: React.FormEvent) => {
+  const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim()) return;
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    setChatMessages((prev) => [
-      ...prev,
-      {
-        id: `host_${Date.now()}`,
-        platform: 'host',
-        author: `${user.displayName} (Host)`,
-        message: chatInput.trim(),
-        timestamp: timeStr,
-      },
-    ]);
+    const text = chatInput.trim();
+    if (!text) return;
     setChatInput('');
+    try {
+      const res = await api.sendLiveChatMessage({
+        liveStreamId: session?.id,
+        message: text,
+        platform: 'host',
+      });
+      setChatMessages((prev) => [
+        ...prev.filter((m) => m.id !== res.message.id),
+        {
+          id: res.message.id,
+          platform: (res.message.platform as SocialPlatform | 'host') || 'host',
+          author: res.message.author,
+          message: res.message.message,
+          timestamp: res.message.timestamp,
+        },
+      ]);
+    } catch (err: any) {
+      setStatusMessage(err?.message || 'Pa kapab voye mesaj chat la.');
+    }
   };
 
   const formatTimer = (totalSec: number) => {
@@ -688,9 +745,28 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
     return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
   };
 
+  const isAdminUser = user.role === 'super_admin' || user.role === 'admin';
+  if (!isAdminUser) {
+    return (
+      <div className="bg-white dark:bg-[#131A26] border border-emerald-500/30 rounded-xl p-8 max-w-2xl mx-auto text-center space-y-5">
+        <div className="w-12 h-12 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-500 mx-auto">
+          <Snowflake className="w-6 h-6" />
+        </div>
+        <div className="space-y-2">
+          <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+            Estidyo Live — Fèmen nan Mòd Nwèl (Biento)
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Diffizyon Live ak koneksyon dirèk rezo sosyal yo fèmen pandan Mòd Nwèl la. Tout sèvis yo ap disponib biento! Ou ka kontinye pibliye pòs, foto ak videyo ou yo sou Rezo INFLU, Google ak fil aktyalite piblik yo.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!canLiveAndPromote) {
-    const proCurrency = formatMultiCurrency(1000);
-    const starterCurrency = formatMultiCurrency(500);
+    const proCurrency = formatMultiCurrency(2000);
+    const starterCurrency = formatMultiCurrency(1000);
     return (
       <div className="bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-8 max-w-2xl mx-auto text-center space-y-5">
         <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500 mx-auto">
@@ -698,11 +774,11 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
         </div>
         <div className="space-y-2">
           <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-            Diffizyon Live & Pwomosyon Otomatik Rezève pou Plan Pro (Full Access)
+            Diffizyon Live Milti-Platfòm Rezève pou Plan Pro (Full Access)
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Plan Essentiel (<strong>{starterCurrency.fullText}</strong>) se pou piblikasyon konteni sèlman (Tèks, Foto, Videyo sou YouTube, X, Twitch).
-            Passe nan <strong>{proCurrency.fullText}</strong> pou debloke Diffizyon Live milti-platfòm, Pwomosyon Otomatik diffizyon & konteni, ak tout rezo yo.
+            Plan Nwèl Gratis ($0.00 · APK) ak Plan Essentiel (<strong>{starterCurrency.fullText}</strong>) se pou piblikasyon ak pwomosyon konteni sou Rezo INFLU, Google, ak rezo piblik yo.
+            Passe nan <strong>{proCurrency.fullText}</strong> pou debloke Diffizyon Live milti-platfòm ak tout rezo sosyal yo.
           </p>
           <p className="text-[11px] font-mono text-slate-400">{CURRENCY_CONVERSION_NOTE}</p>
         </div>
@@ -880,7 +956,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                        {!isPlanAllowed ? '1,000 Gdes' : !connected ? 'Off' : active ? 'On' : 'Ready'}
+                        {!isPlanAllowed ? '2,000 Gdes' : !connected ? 'Off' : active ? 'On' : 'Ready'}
                       </span>
                     </button>
                   );
@@ -986,37 +1062,87 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {selectedPlatforms.length + (hasInfluAccess && publishToInflu ? 1 : 0)} live destination
-                {selectedPlatforms.length + (hasInfluAccess && publishToInflu ? 1 : 0) === 1 ? '' : 's'} armed
-              </div>
-              {!isLive ? (
-                <button
-                  type="button"
-                  disabled={
-                    isStarting ||
-                    (selectedPlatforms.length === 0 && !(hasInfluAccess && publishToInflu)) ||
-                    isVisitor
-                  }
-                  onClick={handleGoLive}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors whitespace-nowrap"
-                >
-                  <Radio className="w-4 h-4" />
-                  <span>{isStarting ? 'Connecting Relays...' : 'Go Live Everywhere'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isVisitor}
-                  onClick={handleEndBroadcast}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors whitespace-nowrap"
-                >
-                  <Square className="w-4 h-4 fill-current" />
-                  <span>End Broadcast</span>
-                </button>
-              )}
-            </div>
+            {(() => {
+              const liveCost =
+                (liveRoleCosts?.startLive ?? 5) +
+                (autoPromoteLive ? liveRoleCosts?.autoPromote ?? 4 : 0);
+              const insufficientLiveCredits = !isSuperAdmin && creditsBalance < liveCost;
+              return (
+                <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  {!isSuperAdmin && insufficientLiveCredits && !isLive && (
+                    <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+                      <span>
+                        Ou pa gen ase kredi ({creditsBalance} Kredi) pou lanse Live ({liveCost} Kredi). Rechaje kredi oswa gade fil aktyalite a sèlman.
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {onNavigateFeed && (
+                          <button
+                            type="button"
+                            onClick={onNavigateFeed}
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B0F17] text-[11px] font-semibold"
+                          >
+                            Fil Aktyalite
+                          </button>
+                        )}
+                        {onOpenCreditTopup && (
+                          <button
+                            type="button"
+                            onClick={onOpenCreditTopup}
+                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold"
+                          >
+                            Rechaje Kredi
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {selectedPlatforms.length + (hasInfluAccess && publishToInflu ? 1 : 0)} live destination
+                      {selectedPlatforms.length + (hasInfluAccess && publishToInflu ? 1 : 0) === 1 ? '' : 's'} armed
+                      {!isSuperAdmin && (
+                        <span className="ml-2 font-mono text-amber-500">
+                          · Balans: {creditsBalance} kr / Pri: {liveCost} kr
+                        </span>
+                      )}
+                    </div>
+                    {!isLive ? (
+                      <button
+                        type="button"
+                        disabled={
+                          isStarting ||
+                          insufficientLiveCredits ||
+                          (selectedPlatforms.length === 0 && !(hasInfluAccess && publishToInflu)) ||
+                          isVisitor
+                        }
+                        onClick={handleGoLive}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Radio className="w-4 h-4" />
+                        <span>
+                          {isStarting
+                            ? 'Connecting Relays...'
+                            : isSuperAdmin
+                              ? 'Go Live Everywhere'
+                              : `Go Live (${liveCost} kr)`}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isVisitor}
+                        onClick={handleEndBroadcast}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Square className="w-4 h-4 fill-current" />
+                        <span>End Broadcast</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -1049,7 +1175,7 @@ export const LiveStudio: React.FC<LiveStudioProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 <code className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-800 dark:text-slate-200 truncate">
-                  {session?.rtmpIngestUrl || 'rtmps://ingest.influ.app/live'}
+                  {session?.rtmpIngestUrl || 'rtmps://ingest.influ.com/live'}
                 </code>
                 <button
                   type="button"

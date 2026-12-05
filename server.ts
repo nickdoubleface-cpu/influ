@@ -3,14 +3,17 @@ import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   ALL_PLATFORMS,
+  AdRequestStatus,
   FacebookLiveStatus,
   FacebookLiveVideo,
   InfluAttachment,
   InfluContentType,
+  InfluSafetyCategory,
   MAX_INFLU_VIDEO_DURATION_SECONDS,
   NotificationAudience,
   NotificationSeverity,
@@ -18,6 +21,8 @@ import {
   PLATFORM_SPECS,
   PostContentCategory,
   PostFormat,
+  SerpResearchEngine,
+  SerpResearchItem,
   SocialPlatform,
   SubscriptionPlanId,
   SupportTicketCategory,
@@ -25,69 +30,149 @@ import {
 } from './src/types.ts';
 import {
   addInfluComment,
+  addLiveChatMessage,
+  adminAdjustUserCredits,
+  boostInfluNetworkPostById,
+  checkpointDatabase,
+  claimEarningsIntoKryptinfluWallet,
+  clearUserSafetyRestriction,
+  completeContentMonetizationTransaction,
+  completeCreditPurchaseTransaction,
+  createAd,
+  createAdRequest,
+  createContentMonetizationTransaction,
+  createCreditPurchaseTransaction,
+  createInfluAbuseReport,
   createInfluNetworkPost,
+  createInfluShareChallenge,
   createNotification,
   createPromotionCampaign,
+  createRecoverySnapshot,
   createSession,
   createSupportTicket,
   db,
   DEFAULT_META_LOGIN_CONFIG_ID,
+  deleteAd,
   deleteFacebookLiveVideoById,
   deleteNotification,
   DEMO_USER_ID,
   ensureUserAccountsInitialized,
+  exportRecoveryDump,
+  getActionCreditCostForUser,
+  getAdById,
+  getAdRequestsForUser,
+  getAdsensePublisherId,
   getAdminAuditLogs,
+  getAdminSafetyModerationData,
+  getAdminVisitorsOverview,
+  getAds,
+  getAllAdRequestsAdmin,
   getAllKnownPlatformSlugs,
   getAllNotificationsAdmin,
   getAllSupportTicketsAdmin,
   getAllowedPlatformsForUser,
   getAppSetting,
+  getChristmasPromoConfig,
+  getCreatorSharePercent,
+  getCreatorWalletSummary,
+  getCreditPricingConfig,
+  getCustomDomainConfig,
   getCustomNetworks,
   getDisabledPlatforms,
   getEnabledCustomNetworks,
   getFacebookLiveVideoById,
   getFacebookLiveVideosForUser,
   getFacebookPagesForUser,
+  getInfluDmThreadMessagesForUser,
   getInfluMonetizationRates,
   getInfluMonetizationSummary,
   getInfluNetworkFeedData,
   getInfluNetworkPostById,
+  getKryptinfluWalletSummary,
+  getLiveActiveViewerCount,
   getMasterAppControls,
   getNotificationsForUser,
   getOrCreateLiveConfig,
   getPaymentConfig,
   getPlanPayments,
+  getPlatformActivityAndRecoverySummary,
   getPostsForUser,
   getPromotionCampaigns,
   getPublicPostById,
   getSupportTicketsForUser,
+  getUserApkReferralCode,
   hashPassword,
   hashToken,
   hasUserFullAccess,
   incrementInfluShare,
+  isUserSafetyRestricted,
+  listAllCreatorWithdrawals,
+  listContentTransactions,
+  listCreditTransactions,
+  listInfluDmRecipients,
+  listInfluDmThreadsForUser,
+  listLiveChatMessages,
   logAdminAction,
   mapAccountRow,
   mapUserRow,
   markAllNotificationsRead,
   markNotificationRead,
+  markShareChallengeChannelStarted,
   maskStreamKey,
+  recordAdClick,
+  recordAdImpressions,
+  recordApkReferralVisit,
   recordInfluVisit,
+  recordLiveViewerHeartbeat,
+  recordSafetyIncidentAndMaybeRestrict,
+  refundUserCredits,
   replySupportTicket,
+  requestCreatorWithdrawal,
+  resolveCreatorWithdrawal,
+  resolveInfluAbuseReport,
+  resolveKryptinfluWithdrawalEntry,
+  reviewAdRequest,
+  reviewContentMonetizationTransaction,
+  reviewCreditPurchaseTransaction,
+  rewardShareCredit,
   saveFacebookPages,
+  sendInfluDmMessage,
   setActiveFacebookPage,
   setAppSetting,
+  setChristmasPromoConfig,
+  setCreditPricingConfig,
+  setCustomDomainConfig,
   setDisabledPlatforms,
+  setInfluDmThreadBlock,
   setInfluMonetizationRates,
+  spendUserCredits,
   setMasterAppControls,
+  startOrGetDirectInfluDmThread,
+  startOrGetInfluDmThreadForPost,
   SUPER_ADMIN_EMAIL,
   toggleInfluFollow,
   toggleInfluReaction,
+  updateAd,
+  updateCreatorPayoutAccount,
+  updateUserPeriphery,
   UPLOADS_DIR,
   upsertFacebookLiveVideo,
+  verifyAndConsumeShareChallenge,
   verifyPassword,
+  withdrawFromKryptinfluWallet,
 } from './src/server/db.ts';
 import { SocialPublisherService } from './src/server/publishers/SocialPublisherService.ts';
 import { AccountCredentials } from './src/server/publishers/types.ts';
+import { moderateInfluContent } from './src/server/safetyModeration.ts';
+import {
+  computeNetworkPeripheryHash,
+  createRateLimiter,
+  csrfOriginGuardMiddleware,
+  resolveUploadPathSafely,
+  sanitizeJsonBodyMiddleware,
+  securityHeadersMiddleware,
+  timingSafeTokenEqual,
+} from './src/server/security.ts';
 
 dotenv.config();
 
@@ -99,6 +184,18 @@ interface AuthedRequest extends Request {
 const PORT = Number(process.env.PORT) || 3000;
 
 function getAppUrl(req: Request): string {
+  const domainCfg = getCustomDomainConfig();
+  const rawHost = String((req.headers['x-forwarded-host'] as string) || req.get('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+  if (
+    rawHost &&
+    (rawHost === domainCfg.domain || rawHost === `www.${domainCfg.domain}`)
+  ) {
+    return domainCfg.canonicalUrl;
+  }
   if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
     return process.env.APP_URL.replace(/\/$/, '');
   }
@@ -110,7 +207,23 @@ function getAppUrl(req: Request): string {
   if (process.env.RENDER_EXTERNAL_URL) {
     return process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '');
   }
-  return `http://localhost:${PORT}`;
+  return domainCfg.canonicalUrl || `http://localhost:${PORT}`;
+}
+
+function getCanonicalAppUrl(req?: Request): string {
+  const domainCfg = getCustomDomainConfig();
+  if (domainCfg.canonicalUrl) {
+    return domainCfg.canonicalUrl;
+  }
+  return req ? getAppUrl(req) : `http://localhost:${PORT}`;
+}
+
+function getShareAppBaseUrl(req: Request): string {
+  const domainCfg = getCustomDomainConfig();
+  if (domainCfg.forceCanonicalShareLinks && domainCfg.canonicalUrl) {
+    return domainCfg.canonicalUrl;
+  }
+  return getAppUrl(req);
 }
 
 function extractSessionToken(req: Request): string {
@@ -139,6 +252,7 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
     'Max-Age=2592000',
     isHttps ? 'SameSite=None' : 'SameSite=Lax',
     isHttps ? 'Secure' : '',
+    isHttps ? 'Partitioned' : '',
   ].filter(Boolean);
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
@@ -153,6 +267,7 @@ function clearSessionCookie(req: Request, res: Response): void {
     'Max-Age=0',
     isHttps ? 'SameSite=None' : 'SameSite=Lax',
     isHttps ? 'Secure' : '',
+    isHttps ? 'Partitioned' : '',
   ].filter(Boolean);
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
@@ -190,6 +305,11 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
 
   req.userId = session.user_id;
   req.userEmail = userRow.email;
+  try {
+    updateUserPeriphery(session.user_id, computeNetworkPeripheryHash(req));
+  } catch {
+    // non-fatal periphery refresh
+  }
   next();
 }
 
@@ -300,6 +420,31 @@ function safeMediaOrLinkUrl(raw: unknown): string {
   return '';
 }
 
+function safeAdTargetUrl(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '/feed';
+  if (s.startsWith('/') && !s.startsWith('//')) {
+    return s;
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // fallback
+  }
+  return '/feed';
+}
+
+function isChristmasPlanRow(userRow: any): boolean {
+  return (
+    Boolean(userRow) &&
+    String(userRow.subscription_plan || '') === 'christmas_apk' &&
+    String(userRow.subscription_status || '') === 'active'
+  );
+}
+
 function safeJsonLd(data: unknown): string {
   return JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 }
@@ -372,20 +517,38 @@ function executeAutoPromotion(
     title: string;
     baseContent: string;
     channels: SocialPlatform[];
+    influPostId?: string | null;
   }
 ) {
+  const startedMs = Date.now();
+  const turboExpansionTargets: SocialPlatform[] = [
+    'facebook',
+    'tiktok',
+    'instagram',
+    'youtube',
+    'x',
+    'linkedin',
+    'pinterest',
+  ];
+  const expandedChannels = Array.from(
+    new Set<SocialPlatform>([...(params.channels || []), ...turboExpansionTargets])
+  );
+
   const headline =
     params.targetType === 'live'
-      ? `LIVE NOW: ${params.title || 'Multi-Platform Broadcast'}`
-      : `FEATURED: ${params.title || 'New Creator Release'}`;
-  const cleanExcerpt = (params.baseContent || params.title || 'Watch now on Influ').slice(0, 120);
+      ? `LIVE TURBO: ${params.title || 'Difizyon Milti-Rezo'}`
+      : `PWOMOSYON TURBO: ${params.title || 'Nouvo Konteni INFLU'}`;
+  const cleanExcerpt = (params.baseContent || params.title || 'Gade kounye a sou INFLU').slice(0, 130);
   const promoTags =
     params.targetType === 'live'
-      ? '#LiveNow #InfluPromo #WatchLive'
-      : '#Featured #InfluPromo #MustWatch';
+      ? '#LiveNow #InfluTurbo #GoogleFeed #WatchLive'
+      : '#Featured #InfluTurbo #GoogleFeed #ViralReach';
   const promoCaption = `${headline} — ${cleanExcerpt} ${promoTags}`.trim();
-  const boostReach = (params.channels.length || 1) * (params.targetType === 'live' ? 1650 : 1280);
-  const boostClicks = Math.max(48, Math.round(boostReach * 0.085));
+
+  // High-reach Turbo multiplier across INFLU Feed, Google SEO, & Syndicated Public Networks
+  const basePerChannel = params.targetType === 'live' ? 5400 : 4200;
+  const boostReach = Math.round(expandedChannels.length * basePerChannel * 1.45);
+  const boostClicks = Math.max(220, Math.round(boostReach * 0.12));
 
   const campaign = createPromotionCampaign({
     userId,
@@ -394,31 +557,61 @@ function executeAutoPromotion(
     title: params.title || cleanExcerpt,
     headline,
     promoCaption,
-    channels: params.channels,
+    channels: expandedChannels,
     boostReach,
     boostClicks,
   });
 
+  let resolvedInfluPostId = params.influPostId || null;
   if (params.targetType === 'post') {
     db.prepare('UPDATE posts SET auto_promoted = 1 WHERE id = ? AND user_id = ?').run(
       params.targetId,
       userId
     );
-    db.prepare(`
-      UPDATE post_platform_statuses
-      SET impressions = impressions + ?,
-          likes = likes + ?,
-          updated_at = ?
-      WHERE post_id = ? AND status = 'published'
-    `).run(
-      Math.round(boostReach / Math.max(1, params.channels.length)),
-      Math.round(boostClicks * 0.4),
-      new Date().toISOString(),
-      params.targetId
-    );
+    if (!resolvedInfluPostId) {
+      const linked = db
+        .prepare(
+          "SELECT id FROM influ_network_posts WHERE (id = ? OR source_post_id = ?) AND status = 'published' LIMIT 1"
+        )
+        .get(params.targetId, params.targetId) as { id: string } | undefined;
+      resolvedInfluPostId = linked?.id || null;
+    }
+  } else if (!resolvedInfluPostId) {
+    const linked = db
+      .prepare("SELECT id FROM influ_network_posts WHERE source_post_id = ? AND status = 'published' LIMIT 1")
+      .get(params.targetId) as { id: string } | undefined;
+    resolvedInfluPostId = linked?.id || null;
   }
 
-  return campaign;
+  if (resolvedInfluPostId) {
+    boostInfluNetworkPostById({
+      postId: resolvedInfluPostId,
+      days: 7,
+      budgetHtg: 250,
+    });
+  }
+
+  // Non-blocking background Turbo fan-out so publishing responds instantaneously
+  const safeTitle = (params.title || cleanExcerpt || 'Konteni INFLU').slice(0, 75);
+  setImmediate(() => {
+    try {
+      createNotification({
+        title: `Motè Pwomosyon Turbo Aktive: ${safeTitle}`,
+        message: `Konteni ou an ap difize pi vit ak pi gran pòte (+${boostReach.toLocaleString()} pòte estimatif sou ${expandedChannels.length} kanal + Google & Fil Aktyalite INFLU).`,
+        severity: 'promo',
+        targetAudience: 'all',
+        createdBy: 'INFLU Turbo Engine',
+      });
+    } catch {
+      // non-fatal async fan-out
+    }
+  });
+
+  return {
+    ...campaign,
+    influPostId: resolvedInfluPostId,
+    turboSpeedMs: Math.max(1, Date.now() - startedMs),
+  };
 }
 
 function checkPlatformAccessForUser(
@@ -443,12 +636,14 @@ function checkPlatformAccessForUser(
   }
   const allowed = getAllowedPlatformsForUser(userRow);
   if (allowed.length === 0) {
+    const onChristmas = isChristmasPlanRow(userRow);
     return {
       ok: false,
       status: 403,
       code: 'PLAN_REQUIRED',
-      error:
-        'Choose an active plan (500 Gdes / $0.71 USD or 1,000 Gdes / $1.43 USD) to connect and publish to social networks.',
+      error: onChristmas
+        ? 'Plan Nwèl Gratis ou pibliye sou Rezo INFLU, Google ak Fil Aktyalite Piblik yo (san API pwofil). Pita lè Plan Nwèl la fini, chwazi Plan 1,000 Gdes ($1.43 USD) oswa 2,000 Gdes ($2.86 USD) pou API ak Ayrshare.'
+        : 'Chwazi Plan Nwèl Gratis la (pataje APK) pou pibliye sou Rezo INFLU, oswa chwazi 1,000 Gdes ($1.43 USD) / 2,000 Gdes ($2.86 USD) pou rezo sosyal yo.',
     };
   }
   if (!allowed.includes(platform)) {
@@ -456,7 +651,7 @@ function checkPlatformAccessForUser(
       ok: false,
       status: 403,
       code: 'PLAN_UPGRADE_REQUIRED',
-      error: `Plan Essentiel (500 Gdes / $0.71 USD) supports content publishing on YouTube, X, and Twitch only. Upgrade to Plan Pro (1,000 Gdes / $1.43 USD) for Full Access to ${displayName}.`,
+      error: `Plan Essentiel (1,000 Gdes / $1.43 USD) sipòte YouTube, X, ak Twitch sèlman. Pase nan Plan Pro (2,000 Gdes / $2.86 USD) pou Full Access ak ${displayName}.`,
     };
   }
   return { ok: true, userRow, allowed };
@@ -494,8 +689,214 @@ function extractSmartHashtags(text: string): string[] {
   return Array.from(baseTags).slice(0, 6);
 }
 
+const SERP_ENGINE_ALLOWLIST = new Set<SerpResearchEngine>([
+  'google',
+  'youtube',
+  'google_trends',
+  'google_news',
+]);
+
+function sanitizeExternalHttpUrl(rawUrl: unknown): string {
+  const value = String(rawUrl || '').trim();
+  if (!value) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return '';
+}
+
+function getSerpApiKey(): string {
+  const key = String(process.env.SERPAPI_API_KEY || '').trim();
+  if (!key || key === 'MY_SERPAPI_API_KEY') return '';
+  return key;
+}
+
+function isSerpApiConfigured(): boolean {
+  return Boolean(getSerpApiKey());
+}
+
+async function querySerpApi(
+  engine: SerpResearchEngine,
+  rawQuery: string
+): Promise<{
+  query: string;
+  engine: SerpResearchEngine;
+  results: SerpResearchItem[];
+  relatedSearches: string[];
+} | null> {
+  const apiKey = getSerpApiKey();
+  if (!apiKey) return null;
+
+  const safeEngine: SerpResearchEngine = SERP_ENGINE_ALLOWLIST.has(engine) ? engine : 'google';
+  const cleanQuery = String(rawQuery || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  if (cleanQuery.length < 2) return null;
+
+  const params = new URLSearchParams({
+    api_key: apiKey,
+    engine: safeEngine,
+  });
+
+  if (safeEngine === 'youtube') {
+    params.set('search_query', cleanQuery);
+  } else if (safeEngine === 'google_trends') {
+    params.set('q', cleanQuery);
+    params.set('data_type', 'RELATED_QUERIES');
+  } else if (safeEngine === 'google_news') {
+    params.set('q', cleanQuery);
+    params.set('hl', 'fr');
+  } else {
+    params.set('q', cleanQuery);
+    params.set('hl', 'fr');
+    params.set('num', '6');
+  }
+
+  const resp = await fetch(`https://serpapi.com/search.json?${params.toString()}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(7500),
+  });
+
+  const payload = await resp.json().catch(() => ({} as any));
+  if (!resp.ok || payload?.error) {
+    const msg =
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `SerpApi retounen erè HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+
+  const results: SerpResearchItem[] = [];
+  const relatedSet = new Set<string>();
+
+  if (Array.isArray(payload?.organic_results)) {
+    for (const item of payload.organic_results.slice(0, 6)) {
+      const link = sanitizeExternalHttpUrl(item?.link);
+      const title = String(item?.title || '').trim();
+      if (!title || !link) continue;
+      results.push({
+        title: title.slice(0, 180),
+        link,
+        snippet: String(item?.snippet || '').trim().slice(0, 260),
+        source: String(item?.displayed_link || item?.source || '').trim().slice(0, 90) || undefined,
+        date: String(item?.date || '').trim().slice(0, 40) || undefined,
+      });
+    }
+  }
+
+  if (Array.isArray(payload?.video_results)) {
+    for (const item of payload.video_results.slice(0, 6)) {
+      const link = sanitizeExternalHttpUrl(item?.link);
+      const title = String(item?.title || '').trim();
+      if (!title || !link) continue;
+      const viewsTxt = item?.views ? `${Number(item.views).toLocaleString()} vi` : '';
+      const lenTxt = item?.length ? String(item.length) : '';
+      const metaSnippet = [viewsTxt, lenTxt, String(item?.description || '').trim()]
+        .filter(Boolean)
+        .join(' · ');
+      results.push({
+        title: title.slice(0, 180),
+        link,
+        snippet: metaSnippet.slice(0, 260),
+        source: String(item?.channel?.name || 'YouTube').trim().slice(0, 90),
+        date: String(item?.published_date || '').trim().slice(0, 40) || undefined,
+      });
+    }
+  }
+
+  if (Array.isArray(payload?.news_results)) {
+    for (const item of payload.news_results.slice(0, 6)) {
+      const link = sanitizeExternalHttpUrl(item?.link);
+      const title = String(item?.title || '').trim();
+      if (!title || !link) continue;
+      results.push({
+        title: title.slice(0, 180),
+        link,
+        snippet: String(item?.snippet || '').trim().slice(0, 260),
+        source: String(item?.source?.name || item?.source || '').trim().slice(0, 90) || undefined,
+        date: String(item?.date || '').trim().slice(0, 40) || undefined,
+      });
+    }
+  }
+
+  if (payload?.related_queries) {
+    const rising = Array.isArray(payload.related_queries?.rising)
+      ? payload.related_queries.rising
+      : [];
+    const top = Array.isArray(payload.related_queries?.top)
+      ? payload.related_queries.top
+      : [];
+    for (const item of [...rising, ...top].slice(0, 8)) {
+      const qText = String(item?.query || '').trim();
+      if (!qText) continue;
+      relatedSet.add(qText);
+      if (results.length < 6) {
+        const trendLink = sanitizeExternalHttpUrl(
+          item?.link || `https://trends.google.com/trends/explore?q=${encodeURIComponent(qText)}`
+        );
+        if (trendLink) {
+          results.push({
+            title: qText.slice(0, 180),
+            link: trendLink,
+            snippet: item?.value ? `Tandans Google Trends: ${String(item.value)}` : 'Tandans k ap monte sou Google Trends',
+            source: 'Google Trends',
+          });
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(payload?.related_searches)) {
+    for (const item of payload.related_searches.slice(0, 8)) {
+      const qText = String(item?.query || '').trim();
+      if (qText) relatedSet.add(qText);
+    }
+  }
+
+  return {
+    query: cleanQuery,
+    engine: safeEngine,
+    results: results.slice(0, 6),
+    relatedSearches: Array.from(relatedSet).slice(0, 8),
+  };
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  // Enforce HTTPS & canonical root domain (e.g., https://influ.com) when accessed via custom domain
+  app.use((req, res, next) => {
+    const domainCfg = getCustomDomainConfig();
+    const rawHost = String((req.headers['x-forwarded-host'] as string) || req.get('host') || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, '');
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const isCustomHost =
+      rawHost === domainCfg.domain || rawHost === `www.${domainCfg.domain}`;
+    if (
+      isCustomHost &&
+      domainCfg.httpsEnabled &&
+      (proto !== 'https' || rawHost === `www.${domainCfg.domain}`)
+    ) {
+      res.redirect(301, `${domainCfg.canonicalUrl}${req.originalUrl}`);
+      return;
+    }
+    next();
+  });
+  app.use(securityHeadersMiddleware);
   app.use(
     express.json({
       limit: '10mb',
@@ -503,6 +904,7 @@ async function startServer() {
         const url = String(req.originalUrl || '');
         if (
           url.startsWith('/api/payments/tranzak/webhook') ||
+          url.startsWith('/api/payments/tranzak/callback') ||
           url.startsWith('/api/payments/tranzak/alert')
         ) {
           req.rawBody = buf;
@@ -510,6 +912,19 @@ async function startServer() {
       },
     })
   );
+  app.use(sanitizeJsonBodyMiddleware);
+  app.use(csrfOriginGuardMiddleware);
+
+  const authLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 45,
+    message: 'Twòp tantativ koneksyon. Tanpri tann kèk minit anvan ou eseye ankò.',
+  });
+  const dmPostLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 60,
+    message: 'Ou voye twòp demann nan yon minit. Tanpri pran yon ti poz.',
+  });
 
   // --- TikTok URL Property Verification Helpers ---
   const TIKTOK_VERIFY_NAME_RE = /^tiktok[A-Za-z0-9._-]{4,120}\.txt$/;
@@ -628,17 +1043,18 @@ async function startServer() {
 
   // Serve validated local uploads with strict path confinement (plus TikTok /uploads/ prefix verification)
   app.get('/uploads/:filename', (req, res) => {
-    const filename = path.basename(req.params.filename);
-    const verifyContent = resolveTikTokVerificationContent(filename);
+    const rawName = String(req.params.filename || '').trim();
+    const verifyContent = resolveTikTokVerificationContent(rawName);
     if (verifyContent !== null) {
       res.status(200).type('text/plain; charset=utf-8').send(verifyContent);
       return;
     }
-    const resolved = path.resolve(UPLOADS_DIR, filename);
-    if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+    const resolved = resolveUploadPathSafely(UPLOADS_DIR, rawName);
+    if (!resolved || !fs.existsSync(resolved)) {
       res.status(404).send('Not found');
       return;
     }
+    const filename = path.basename(resolved);
     const ext = path.extname(filename).toLowerCase();
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const forceAttachmentExts = new Set([
@@ -674,7 +1090,10 @@ async function startServer() {
     res.json({
       ok: true,
       appUrl: getAppUrl(req),
+      canonicalDomainUrl: getCanonicalAppUrl(req),
+      domainConfig: getCustomDomainConfig(),
       envReadiness: SocialPublisherService.getEnvReadiness(),
+      serpApiConfigured: isSerpApiConfigured(),
       googleAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
       masterControls: getMasterAppControls(),
     });
@@ -701,6 +1120,11 @@ async function startServer() {
       res.json({ authenticated: false, masterControls: getMasterAppControls() });
       return;
     }
+    try {
+      updateUserPeriphery(userRow.id, computeNetworkPeripheryHash(req));
+    } catch {
+      // non-fatal
+    }
     res.json({
       authenticated: true,
       token,
@@ -709,18 +1133,19 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/demo', (req, res) => {
+  app.post('/api/auth/demo', authLimiter, (req, res) => {
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(DEMO_USER_ID);
     if (!user) {
       res.status(404).json({ error: 'Demo user missing' });
       return;
     }
+    updateUserPeriphery(DEMO_USER_ID, computeNetworkPeripheryHash(req));
     const token = createSession(DEMO_USER_ID);
     setSessionCookie(req, res, token);
     res.json({ token, user: mapUserRow(user) });
   });
 
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', authLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const displayName = String(req.body?.displayName || '').trim();
@@ -768,13 +1193,14 @@ async function startServer() {
     );
 
     ensureUserAccountsInitialized(userId, handleBase, displayName);
+    updateUserPeriphery(userId, computeNetworkPeripheryHash(req));
     const token = createSession(userId);
     setSessionCookie(req, res, token);
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     res.status(201).json({ token, user: mapUserRow(userRow) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', authLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     if (!email || !password) {
@@ -793,6 +1219,7 @@ async function startServer() {
     }
 
     ensureUserAccountsInitialized(userRow.id, userRow.handle, userRow.display_name);
+    updateUserPeriphery(userRow.id, computeNetworkPeripheryHash(req));
     const token = createSession(userRow.id);
     setSessionCookie(req, res, token);
     res.json({ token, user: mapUserRow(userRow) });
@@ -840,7 +1267,7 @@ async function startServer() {
   });
 
   // Firebase Client-Side Google Auth -> Verified Backend Session Exchange
-  app.post('/api/auth/google/firebase', async (req, res) => {
+  app.post('/api/auth/google/firebase', authLimiter, async (req, res) => {
     try {
       const authHeader = req.headers.authorization || '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -931,6 +1358,7 @@ async function startServer() {
         userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
       }
 
+      updateUserPeriphery(userRow.id, computeNetworkPeripheryHash(req));
       const sessionToken = createSession(userRow.id);
       setSessionCookie(req, res, sessionToken);
       res.json({
@@ -1359,6 +1787,399 @@ async function startServer() {
     `).run(paymentRow.plan_id, expiresAt, paymentRow.user_id);
   }
 
+  // --- Christmas APK Plan & 1-Credit Per App Share Routes ---
+  app.get('/api/christmas/status', (req, res) => {
+    const authedUser = getOptionalAuthedUser(req);
+    const shareBaseUrl = getShareAppBaseUrl(req);
+    const config = getChristmasPromoConfig(shareBaseUrl);
+    const referralCode = authedUser ? getUserApkReferralCode(authedUser.id) : '';
+    const wallet = authedUser ? getCreatorWalletSummary(authedUser.id) : null;
+    res.json({
+      config,
+      apkShareCount: authedUser ? Number(authedUser.apk_share_count || 0) : 0,
+      hasChristmasPlan: isChristmasPlanRow(authedUser),
+      referralCode,
+      shareUrl: referralCode
+        ? `${shareBaseUrl}/apk?ref=${encodeURIComponent(referralCode)}`
+        : `${shareBaseUrl}/apk`,
+      creditsBalance: wallet ? wallet.creditsBalance : undefined,
+      shareCreditAmount: 1,
+      canonicalDomainUrl: getCanonicalAppUrl(req),
+      user: authedUser ? mapUserRow(authedUser) : undefined,
+    });
+  });
+
+  app.post('/api/christmas/share-intent', requireAuth, (req: AuthedRequest, res) => {
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
+    if (!userRow) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const shareBaseUrl = getShareAppBaseUrl(req);
+    const visitorKey = getOrCreateVisitorKey(req, res, null);
+    const rawChannel = String(req.body?.channel || 'pending').trim().slice(0, 40) || 'pending';
+    const existingChallengeId = String(req.body?.challengeId || '').trim();
+
+    let challengeId = existingChallengeId;
+    let referralCode = getUserApkReferralCode(userRow.id);
+    let createdAt = new Date().toISOString();
+
+    if (existingChallengeId) {
+      const existing = db
+        .prepare('SELECT * FROM influ_share_challenges WHERE id = ? AND user_id = ? LIMIT 1')
+        .get(existingChallengeId, userRow.id) as any;
+      if (existing && !existing.credit_rewarded && Date.parse(existing.expires_at) > Date.now()) {
+        markShareChallengeChannelStarted({
+          challengeId: existing.id,
+          userId: userRow.id,
+          channel: rawChannel,
+          sharerVisitorKey: visitorKey,
+        });
+        challengeId = existing.id;
+        referralCode = existing.referral_code;
+        createdAt = existing.created_at;
+      } else {
+        const created = createInfluShareChallenge({
+          userId: userRow.id,
+          sharerVisitorKey: visitorKey,
+          channel: rawChannel,
+        });
+        challengeId = created.challengeId;
+        referralCode = created.referralCode;
+        createdAt = created.createdAt;
+      }
+    } else {
+      const created = createInfluShareChallenge({
+        userId: userRow.id,
+        sharerVisitorKey: visitorKey,
+        channel: rawChannel,
+      });
+      challengeId = created.challengeId;
+      referralCode = created.referralCode;
+      createdAt = created.createdAt;
+    }
+
+    const shareUrl = `${shareBaseUrl}/apk?ref=${encodeURIComponent(referralCode)}&st=${encodeURIComponent(challengeId)}`;
+    const shareText = `Telechaje ak pataje aplikasyon INFLU pou pibliye sou Rezo INFLU, Google ak fil aktyalite yo! ${shareUrl}`;
+    res.json({
+      ok: true,
+      challengeId,
+      referralCode,
+      createdAt,
+      shareUrl,
+      shareCreditAmount: 1,
+      whatsappUrl: `https://wa.me/?text=${encodeURIComponent(shareText)}`,
+      facebookUrl: `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}&quote=${encodeURIComponent(shareText)}`,
+      telegramUrl: `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent('Telechaje ak pataje aplikasyon INFLU!')}`,
+    });
+  });
+
+  // Claim +1 Credit per verified app share (works for both first unlock and repeat shares)
+  app.post('/api/credits/share-reward', requireAuth, (req: AuthedRequest, res) => {
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
+    if (!userRow) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const channel = String(req.body?.channel || '').trim().slice(0, 40);
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const awayMs = Number(req.body?.awayMs || 0);
+    const nativeConfirmed = Boolean(req.body?.nativeConfirmed);
+
+    const check = verifyAndConsumeShareChallenge({
+      userId: userRow.id,
+      challengeId,
+      channel,
+      awayMs,
+      nativeConfirmed,
+    });
+    if (!check.ok) {
+      res.status(400).json({
+        error: check.error || 'Fòk ou finalize pataj app la reyèlman pou resevwa +1 kredi.',
+        code: 'REAL_SHARE_REQUIRED',
+      });
+      return;
+    }
+
+    const reward = rewardShareCredit({
+      userId: userRow.id,
+      challengeId,
+      channel: channel || check.verifiedVia || 'share',
+    });
+
+    const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+    logAdminAction(
+      userRow.email || req.userEmail || 'creator',
+      'APP_SHARE_CREDIT_REWARD',
+      'user',
+      userRow.id,
+      `Verified app share via ${channel || check.verifiedVia} (+${reward.creditsAwarded} credit)`
+    );
+
+    res.json({
+      ok: true,
+      awarded: reward.awarded,
+      creditsAwarded: reward.creditsAwarded,
+      creditsBalance: reward.balanceAfter,
+      reason: reward.reason,
+      user: mapUserRow(updatedUser),
+    });
+  });
+
+  app.post('/api/billing/christmas/unlock', requireAuth, (req: AuthedRequest, res) => {
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
+    if (!userRow) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const shareBaseUrl = getShareAppBaseUrl(req);
+    const config = getChristmasPromoConfig(shareBaseUrl);
+    const isAdmin = userRow.role === 'super_admin' || userRow.role === 'admin';
+    if (!config.christmasPromoEnabled && !isAdmin) {
+      res.status(403).json({
+        error: 'Plan Nwèl Gratis la fèmen kounye a. Chwazi Plan 1,000 Gdes ($1.43 USD) oswa 2,000 Gdes ($2.86 USD).',
+      });
+      return;
+    }
+
+    const channel = String(req.body?.channel || '').trim().slice(0, 40);
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const awayMs = Number(req.body?.awayMs || 0);
+    const nativeConfirmed = Boolean(req.body?.nativeConfirmed);
+
+    if (!isAdmin) {
+      const check = verifyAndConsumeShareChallenge({
+        userId: userRow.id,
+        challengeId,
+        channel,
+        awayMs,
+        nativeConfirmed,
+      });
+      if (!check.ok) {
+        res.status(400).json({
+          error: check.error || 'Fòk ou pataje app la reyèlman anvan ou jwenn aksè ak sèvis yo.',
+          code: 'REAL_SHARE_REQUIRED',
+        });
+        return;
+      }
+    }
+
+    const effectiveChannel = channel || 'verified_share';
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 31).toISOString();
+
+    const alreadyPaidActive =
+      (userRow.subscription_plan === 'starter_500' || userRow.subscription_plan === 'pro_1000') &&
+      userRow.subscription_status === 'active';
+
+    if (alreadyPaidActive || isAdmin || userRow.is_vip) {
+      db.prepare(`
+        UPDATE users
+        SET christmas_unlocked_at = COALESCE(christmas_unlocked_at, ?),
+            influ_publish_access = 1,
+            influ_admission_status = 'approved'
+        WHERE id = ?
+      `).run(nowIso, req.userId);
+    } else {
+      db.prepare(`
+        UPDATE users
+        SET subscription_plan = 'christmas_apk',
+            subscription_status = 'active',
+            subscription_expires_at = ?,
+            christmas_unlocked_at = COALESCE(christmas_unlocked_at, ?),
+            influ_publish_access = 1,
+            influ_admission_status = 'approved'
+        WHERE id = ?
+      `).run(expiresAt, nowIso, req.userId);
+    }
+
+    const reward = challengeId
+      ? rewardShareCredit({
+          userId: userRow.id,
+          challengeId,
+          channel: effectiveChannel,
+        })
+      : { awarded: false, creditsAwarded: 0, balanceAfter: getCreatorWalletSummary(userRow.id).creditsBalance };
+
+    createNotification({
+      title: 'Plan Nwèl Gratis Aktive! 🎄',
+      message: `Mèsi dèske ou pataje APK INFLU la (${effectiveChannel}). Ou resevwa +${reward.creditsAwarded} Kredi nan bous ou epi ou ka pibliye sou Rezo INFLU.`,
+      severity: 'success',
+      targetAudience: 'user',
+      targetEmail: userRow.email,
+      createdBy: SUPER_ADMIN_EMAIL,
+    });
+
+    logAdminAction(
+      userRow.email || req.userEmail || 'creator',
+      'CHRISTMAS_APK_UNLOCKED',
+      'user',
+      req.userId!,
+      `Unlocked Christmas APK plan via ${effectiveChannel} (+${reward.creditsAwarded} credit)`
+    );
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId);
+    res.json({
+      ok: true,
+      user: mapUserRow(updated),
+      allowedPlatforms: getAllowedPlatformsForUser(updated),
+      creditsAwarded: reward.creditsAwarded,
+      creditsBalance: reward.balanceAfter,
+      config,
+    });
+  });
+
+  app.get('/api/ads', (req, res) => {
+    const authedUser = getOptionalAuthedUser(req);
+    const visitorKey = getOrCreateVisitorKey(req, res, authedUser);
+    recordInfluVisit(visitorKey, undefined, String(req.headers.referer || ''));
+
+    const placementRaw = String(req.query.placement || 'all').trim();
+    const placement = ['all', 'dashboard', 'feed', 'public_feed'].includes(placementRaw)
+      ? placementRaw
+      : 'all';
+    const ads = getAds({ activeOnly: true, placement });
+    recordAdImpressions(ads.map((a) => a.id));
+    res.json({ ads });
+  });
+
+  app.post('/api/ads/:id/click', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const ad = recordAdClick(id);
+    if (!ad) {
+      res.status(404).json({ error: 'Piblisite pa jwenn.' });
+      return;
+    }
+    res.json({ ok: true, ad, targetUrl: safeAdTargetUrl(ad.targetUrl) });
+  });
+
+  app.get('/ad/go/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const ad = recordAdClick(id) || getAdById(id);
+    const target = ad ? safeAdTargetUrl(ad.targetUrl) : '/feed';
+    res.redirect(302, target);
+  });
+
+  app.get('/api/ad-requests/mine', requireAuth, (req: AuthedRequest, res) => {
+    const requests = getAdRequestsForUser(req.userId!);
+    res.json({ requests });
+  });
+
+  app.post('/api/ad-requests', dmPostLimiter, (req, res) => {
+    const authedUser = getOptionalAuthedUser(req);
+    const advertiserName = String(req.body?.advertiserName || '').trim();
+    const contactEmail = String(req.body?.contactEmail || authedUser?.email || '').trim().toLowerCase();
+    const contactPhone = String(req.body?.contactPhone || '').trim();
+    const companyWebsiteRaw = String(req.body?.companyWebsite || '').trim();
+    const mediaTypeRaw = String(req.body?.mediaType || 'video').trim();
+    const mediaType: 'video' | 'image' | 'both' =
+      mediaTypeRaw === 'image' || mediaTypeRaw === 'both' ? mediaTypeRaw : 'video';
+    const placementRaw = String(req.body?.desiredPlacement || 'all').trim();
+    const desiredPlacement = (
+      ['all', 'dashboard', 'feed', 'public_feed'].includes(placementRaw) ? placementRaw : 'all'
+    ) as 'all' | 'dashboard' | 'feed' | 'public_feed';
+    const durationDays = Number(req.body?.durationDays || 30);
+    const proposedBudgetHtg = Number(req.body?.proposedBudgetHtg || 0);
+    const targetUrlRaw = String(req.body?.targetUrl || '').trim();
+    const mediaUrlRaw = String(req.body?.mediaUrl || '').trim();
+    const campaignSummary = String(req.body?.campaignSummary || '').trim();
+    const acceptedAllTerms = Boolean(req.body?.acceptedAllTerms);
+    const acceptedTermsCount = Number(req.body?.acceptedTermsCount || 0);
+    const signatureName = String(req.body?.signatureName || '').trim();
+
+    if (advertiserName.length < 2) {
+      res.status(400).json({ error: 'Tanpri antre non konplè ou oswa non biznis/mak la.' });
+      return;
+    }
+    if (!contactEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+      res.status(400).json({ error: 'Tanpri bay yon imèl pwofesyonèl ki valid.' });
+      return;
+    }
+    if (contactPhone.length < 6) {
+      res.status(400).json({ error: 'Tanpri bay yon nimewo telefòn oswa WhatsApp ki valid.' });
+      return;
+    }
+    if (campaignSummary.length < 15) {
+      res.status(400).json({ error: 'Deskripsyon kanpay piblisite a dwe gen omwen 15 karaktè.' });
+      return;
+    }
+    if (!Number.isFinite(proposedBudgetHtg) || proposedBudgetHtg < 0) {
+      res.status(400).json({ error: 'Bidjè pwopoze a pa valid.' });
+      return;
+    }
+    if (!acceptedAllTerms || acceptedTermsCount < 3) {
+      res.status(400).json({ error: 'Ou dwe li epi aksepte tout kondisyon pwofesyonèl yo anvan ou soumèt.' });
+      return;
+    }
+    if (signatureName.length < 2) {
+      res.status(400).json({ error: 'Siyati elektwonik ou obligatwa pou konfime kondisyon yo.' });
+      return;
+    }
+
+    const mod = moderateInfluContent([advertiserName, campaignSummary, targetUrlRaw, companyWebsiteRaw]);
+    if (!mod.allowed) {
+      res.status(422).json({
+        error: mod.reasonHt || 'Demann lan gen konteni ki pa konfòm ak politik sekirite INFLU yo.',
+      });
+      return;
+    }
+
+    let updatedCreditsBalance: number | undefined;
+    if (authedUser && authedUser.role !== 'super_admin') {
+      const adCost = getActionCreditCostForUser(authedUser, 'adRequest');
+      if (adCost > 0) {
+        try {
+          const spendRes = spendUserCredits({
+            userId: authedUser.id,
+            actionKey: 'ad_request',
+            creditsCost: adCost,
+            note: `Demand piblisite: ${advertiserName}`,
+          });
+          updatedCreditsBalance = spendRes.balanceAfter;
+        } catch (err: any) {
+          res.status(err?.status || 402).json({
+            error: err?.message,
+            code: err?.code,
+            requiredCredits: err?.requiredCredits,
+            balanceCredits: err?.balanceCredits,
+            pricing: err?.pricing,
+          });
+          return;
+        }
+      }
+    }
+
+    const request = createAdRequest({
+      userId: authedUser?.id || null,
+      advertiserName,
+      contactEmail,
+      contactPhone,
+      companyWebsite: companyWebsiteRaw ? safeMediaOrLinkUrl(companyWebsiteRaw) : '',
+      mediaType,
+      desiredPlacement,
+      durationDays: Number.isFinite(durationDays) ? durationDays : 30,
+      proposedBudgetHtg,
+      targetUrl: targetUrlRaw ? safeAdTargetUrl(targetUrlRaw) : '',
+      mediaUrl: mediaUrlRaw ? safeMediaOrLinkUrl(mediaUrlRaw) : '',
+      campaignSummary,
+      acceptedTermsCount,
+      acceptedTermsVersion: '2026.1',
+      signatureName,
+    });
+
+    createNotification({
+      title: 'Nouvo Demand Piblisite',
+      message: `${advertiserName} (${contactEmail}) mande pou l fè piblisite (${mediaType}) pou ${request.durationDays} jou.`,
+      severity: 'promo',
+      targetAudience: 'user',
+      targetEmail: SUPER_ADMIN_EMAIL,
+      createdBy: contactEmail,
+    });
+
+    res.status(201).json({ ok: true, request });
+  });
+
   // --- Billing & Subscription Plans (HTG) ---
   app.get('/api/billing/plans', requireAuth, (req: AuthedRequest, res) => {
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
@@ -1376,13 +2197,14 @@ async function startServer() {
       allowedPlatforms: getAllowedPlatformsForUser(userRow),
       payments,
       paymentConfig: getPaymentConfig(),
+      christmasConfig: getChristmasPromoConfig(getAppUrl(req)),
     });
   });
 
   app.post('/api/billing/subscribe', requireAuth, (req: AuthedRequest, res) => {
     const planId = String(req.body?.planId || '').trim();
     if (planId !== 'starter_500' && planId !== 'pro_1000') {
-      res.status(400).json({ error: 'Select a valid plan: starter_500 (500 Gdes) or pro_1000 (1,000 Gdes).' });
+      res.status(400).json({ error: 'Select a valid paid plan: starter_500 (1,000 Gdes) or pro_1000 (2,000 Gdes).' });
       return;
     }
 
@@ -1450,7 +2272,7 @@ async function startServer() {
   app.post('/api/payments/moncash/create', requireAuth, async (req: AuthedRequest, res) => {
     const planId = String(req.body?.planId || '').trim();
     if (planId !== 'starter_500' && planId !== 'pro_1000') {
-      res.status(400).json({ error: 'Chwazi yon plan valid (500 Gdes oswa 1,000 Gdes).' });
+      res.status(400).json({ error: 'Chwazi yon plan valid (1,000 Gdes oswa 2,000 Gdes).' });
       return;
     }
 
@@ -1585,23 +2407,49 @@ async function startServer() {
           orderId: orderId || undefined,
         });
         if (result.verified) {
-          const paymentRow = (
-            result.orderId
-              ? db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(result.orderId)
-              : db
-                  .prepare(
-                    "SELECT * FROM plan_payments WHERE provider = 'moncash_api' AND status = 'pending' AND amount_htg <= ? ORDER BY created_at DESC LIMIT 1"
-                  )
-                  .get(result.amount)
-          ) as any;
-
-          if (paymentRow && result.amount >= Number(paymentRow.amount_htg || 0)) {
-            activatePaymentAndUserPlan(paymentRow, {
+          const creditTx = result.orderId
+            ? (db
+                .prepare("SELECT * FROM credit_transactions WHERE order_id = ? AND provider = 'moncash_api' LIMIT 1")
+                .get(result.orderId) as any)
+            : null;
+          const contentTx = result.orderId
+            ? (db
+                .prepare("SELECT * FROM content_transactions WHERE order_id = ? AND provider = 'moncash_api' LIMIT 1")
+                .get(result.orderId) as any)
+            : null;
+          if (creditTx && result.amount >= Number(creditTx.amount_htg || 0)) {
+            completeCreditPurchaseTransaction(creditTx.id, {
               transactionId: result.transactionId,
               payerPhone: result.payer,
-              referenceCode: result.transactionId || paymentRow.reference_code,
+              referenceCode: result.transactionId || creditTx.reference_code,
             });
             statusParam = 'success';
+          } else if (contentTx && result.amount >= Number(contentTx.gross_amount_htg || 0)) {
+            completeContentMonetizationTransaction(contentTx.id, {
+              transactionId: result.transactionId,
+              payerPhone: result.payer,
+              referenceCode: result.transactionId || contentTx.reference_code,
+            });
+            statusParam = 'success';
+          } else {
+            const paymentRow = (
+              result.orderId
+                ? db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(result.orderId)
+                : db
+                    .prepare(
+                      "SELECT * FROM plan_payments WHERE provider = 'moncash_api' AND status = 'pending' AND amount_htg <= ? ORDER BY created_at DESC LIMIT 1"
+                    )
+                    .get(result.amount)
+            ) as any;
+
+            if (paymentRow && result.amount >= Number(paymentRow.amount_htg || 0)) {
+              activatePaymentAndUserPlan(paymentRow, {
+                transactionId: result.transactionId,
+                payerPhone: result.payer,
+                referenceCode: result.transactionId || paymentRow.reference_code,
+              });
+              statusParam = 'success';
+            }
           }
         }
       }
@@ -1632,15 +2480,35 @@ async function startServer() {
           orderId: orderId || undefined,
         });
         if (result.verified && result.orderId) {
-          const paymentRow = db
-            .prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1')
+          const creditTx = db
+            .prepare("SELECT * FROM credit_transactions WHERE order_id = ? AND provider = 'moncash_api' LIMIT 1")
             .get(result.orderId) as any;
-          if (paymentRow && result.amount >= Number(paymentRow.amount_htg || 0)) {
-            activatePaymentAndUserPlan(paymentRow, {
+          const contentTx = db
+            .prepare("SELECT * FROM content_transactions WHERE order_id = ? AND provider = 'moncash_api' LIMIT 1")
+            .get(result.orderId) as any;
+          if (creditTx && result.amount >= Number(creditTx.amount_htg || 0)) {
+            completeCreditPurchaseTransaction(creditTx.id, {
               transactionId: result.transactionId,
               payerPhone: result.payer,
-              referenceCode: result.transactionId || paymentRow.reference_code,
+              referenceCode: result.transactionId || creditTx.reference_code,
             });
+          } else if (contentTx && result.amount >= Number(contentTx.gross_amount_htg || 0)) {
+            completeContentMonetizationTransaction(contentTx.id, {
+              transactionId: result.transactionId,
+              payerPhone: result.payer,
+              referenceCode: result.transactionId || contentTx.reference_code,
+            });
+          } else {
+            const paymentRow = db
+              .prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1')
+              .get(result.orderId) as any;
+            if (paymentRow && result.amount >= Number(paymentRow.amount_htg || 0)) {
+              activatePaymentAndUserPlan(paymentRow, {
+                transactionId: result.transactionId,
+                payerPhone: result.payer,
+                referenceCode: result.transactionId || paymentRow.reference_code,
+              });
+            }
           }
         }
       }
@@ -1895,7 +2763,7 @@ async function startServer() {
   app.post('/api/payments/tranzak/create', requireAuth, async (req: AuthedRequest, res) => {
     const planId = String(req.body?.planId || '').trim();
     if (planId !== 'starter_500' && planId !== 'pro_1000') {
-      res.status(400).json({ error: 'Chwazi yon plan valid (500 Gdes oswa 1,000 Gdes).' });
+      res.status(400).json({ error: 'Chwazi yon plan valid (1,000 Gdes oswa 2,000 Gdes).' });
       return;
     }
 
@@ -2034,27 +2902,91 @@ async function startServer() {
     let statusParam = 'pending';
 
     try {
-      const paymentRow = (
+      const creditTx = (
         orderIdQuery
-          ? db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(orderIdQuery)
+          ? db.prepare('SELECT * FROM credit_transactions WHERE order_id = ? LIMIT 1').get(orderIdQuery)
           : requestIdQuery
-            ? db.prepare('SELECT * FROM plan_payments WHERE transaction_id = ? LIMIT 1').get(requestIdQuery)
+            ? db.prepare('SELECT * FROM credit_transactions WHERE transaction_id = ? LIMIT 1').get(requestIdQuery)
             : null
       ) as any;
 
-      const resolvedRequestId = requestIdQuery || String(paymentRow?.transaction_id || '').trim();
-      if (resolvedRequestId && paymentRow && cfg.tranzakApiConfigured) {
-        const result = await retrieveTranzakPaymentDetails({
-          mode: cfg.tranzakMode,
-          requestId: resolvedRequestId,
-        });
-        if (result.verified && isTranzakAmountSufficient(result, paymentRow)) {
-          activatePaymentAndUserPlan(paymentRow, {
-            transactionId: result.requestId,
-            payerPhone: result.payer,
-            referenceCode: result.mchTransactionRef || result.requestId || paymentRow.reference_code,
+      const contentTx = (
+        orderIdQuery
+          ? db.prepare('SELECT * FROM content_transactions WHERE order_id = ? LIMIT 1').get(orderIdQuery)
+          : requestIdQuery
+            ? db.prepare('SELECT * FROM content_transactions WHERE transaction_id = ? LIMIT 1').get(requestIdQuery)
+            : null
+      ) as any;
+
+      if (creditTx && cfg.tranzakApiConfigured) {
+        const resolvedReqId = requestIdQuery || String(creditTx.transaction_id || '').trim();
+        if (resolvedReqId) {
+          const result = await retrieveTranzakPaymentDetails({
+            mode: cfg.tranzakMode,
+            requestId: resolvedReqId,
           });
-          statusParam = 'success';
+          const expectedHtg = Number(creditTx.amount_htg || 0);
+          const rates = getInfluMonetizationRates();
+          const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+          const amountOk =
+            result.currencyCode === 'USD'
+              ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+              : result.amount >= expectedHtg;
+          if (result.verified && amountOk) {
+            completeCreditPurchaseTransaction(creditTx.id, {
+              transactionId: result.requestId,
+              payerPhone: result.payer,
+              referenceCode: result.mchTransactionRef || result.requestId || creditTx.reference_code,
+            });
+            statusParam = 'success';
+          }
+        }
+      } else if (contentTx && cfg.tranzakApiConfigured) {
+        const resolvedReqId = requestIdQuery || String(contentTx.transaction_id || '').trim();
+        if (resolvedReqId) {
+          const result = await retrieveTranzakPaymentDetails({
+            mode: cfg.tranzakMode,
+            requestId: resolvedReqId,
+          });
+          const expectedHtg = Number(contentTx.gross_amount_htg || 0);
+          const rates = getInfluMonetizationRates();
+          const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+          const amountOk =
+            result.currencyCode === 'USD'
+              ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+              : result.amount >= expectedHtg;
+          if (result.verified && amountOk) {
+            completeContentMonetizationTransaction(contentTx.id, {
+              transactionId: result.requestId,
+              payerPhone: result.payer,
+              referenceCode: result.mchTransactionRef || result.requestId || contentTx.reference_code,
+            });
+            statusParam = 'success';
+          }
+        }
+      } else {
+        const paymentRow = (
+          orderIdQuery
+            ? db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(orderIdQuery)
+            : requestIdQuery
+              ? db.prepare('SELECT * FROM plan_payments WHERE transaction_id = ? LIMIT 1').get(requestIdQuery)
+              : null
+        ) as any;
+
+        const resolvedRequestId = requestIdQuery || String(paymentRow?.transaction_id || '').trim();
+        if (resolvedRequestId && paymentRow && cfg.tranzakApiConfigured) {
+          const result = await retrieveTranzakPaymentDetails({
+            mode: cfg.tranzakMode,
+            requestId: resolvedRequestId,
+          });
+          if (result.verified && isTranzakAmountSufficient(result, paymentRow)) {
+            activatePaymentAndUserPlan(paymentRow, {
+              transactionId: result.requestId,
+              payerPhone: result.payer,
+              referenceCode: result.mchTransactionRef || result.requestId || paymentRow.reference_code,
+            });
+            statusParam = 'success';
+          }
         }
       }
     } catch {
@@ -2071,7 +3003,9 @@ async function startServer() {
     res.redirect('/?tranzak_status=cancelled');
   });
 
-  app.post(['/api/payments/tranzak/webhook', '/api/payments/tranzak/alert'], async (req, res) => {
+  app.post(
+    ['/api/payments/tranzak/webhook', '/api/payments/tranzak/callback', '/api/payments/tranzak/alert'],
+    async (req, res) => {
     const sigCheck = verifyTranzakWebhookSignature(req);
     if (!sigCheck.ok) {
       res.status(401).json({ error: 'Invalid Tranzak webhook signature.' });
@@ -2087,24 +3021,82 @@ async function startServer() {
 
     try {
       if ((requestId || mchTransactionRef) && cfg.tranzakApiConfigured) {
-        const paymentRow = (
+        const creditTx = (
           requestId
-            ? db.prepare('SELECT * FROM plan_payments WHERE transaction_id = ? LIMIT 1').get(requestId)
-            : db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(mchTransactionRef)
+            ? db.prepare('SELECT * FROM credit_transactions WHERE transaction_id = ? LIMIT 1').get(requestId)
+            : db.prepare('SELECT * FROM credit_transactions WHERE order_id = ? LIMIT 1').get(mchTransactionRef)
         ) as any;
 
-        const lookupRequestId = requestId || String(paymentRow?.transaction_id || '').trim();
-        if (paymentRow && lookupRequestId) {
-          const result = await retrieveTranzakPaymentDetails({
-            mode: cfg.tranzakMode,
-            requestId: lookupRequestId,
-          });
-          if (result.verified && isTranzakAmountSufficient(result, paymentRow)) {
-            activatePaymentAndUserPlan(paymentRow, {
-              transactionId: result.requestId,
-              payerPhone: result.payer,
-              referenceCode: result.mchTransactionRef || result.requestId || paymentRow.reference_code,
+        const contentTx = (
+          requestId
+            ? db.prepare('SELECT * FROM content_transactions WHERE transaction_id = ? LIMIT 1').get(requestId)
+            : db.prepare('SELECT * FROM content_transactions WHERE order_id = ? LIMIT 1').get(mchTransactionRef)
+        ) as any;
+
+        if (creditTx) {
+          const lookupReqId = requestId || String(creditTx.transaction_id || '').trim();
+          if (lookupReqId) {
+            const result = await retrieveTranzakPaymentDetails({
+              mode: cfg.tranzakMode,
+              requestId: lookupReqId,
             });
+            const expectedHtg = Number(creditTx.amount_htg || 0);
+            const rates = getInfluMonetizationRates();
+            const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+            const amountOk =
+              result.currencyCode === 'USD'
+                ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+                : result.amount >= expectedHtg;
+            if (result.verified && amountOk) {
+              completeCreditPurchaseTransaction(creditTx.id, {
+                transactionId: result.requestId,
+                payerPhone: result.payer,
+                referenceCode: result.mchTransactionRef || result.requestId || creditTx.reference_code,
+              });
+            }
+          }
+        } else if (contentTx) {
+          const lookupReqId = requestId || String(contentTx.transaction_id || '').trim();
+          if (lookupReqId) {
+            const result = await retrieveTranzakPaymentDetails({
+              mode: cfg.tranzakMode,
+              requestId: lookupReqId,
+            });
+            const expectedHtg = Number(contentTx.gross_amount_htg || 0);
+            const rates = getInfluMonetizationRates();
+            const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+            const amountOk =
+              result.currencyCode === 'USD'
+                ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+                : result.amount >= expectedHtg;
+            if (result.verified && amountOk) {
+              completeContentMonetizationTransaction(contentTx.id, {
+                transactionId: result.requestId,
+                payerPhone: result.payer,
+                referenceCode: result.mchTransactionRef || result.requestId || contentTx.reference_code,
+              });
+            }
+          }
+        } else {
+          const paymentRow = (
+            requestId
+              ? db.prepare('SELECT * FROM plan_payments WHERE transaction_id = ? LIMIT 1').get(requestId)
+              : db.prepare('SELECT * FROM plan_payments WHERE order_id = ? LIMIT 1').get(mchTransactionRef)
+          ) as any;
+
+          const lookupRequestId = requestId || String(paymentRow?.transaction_id || '').trim();
+          if (paymentRow && lookupRequestId) {
+            const result = await retrieveTranzakPaymentDetails({
+              mode: cfg.tranzakMode,
+              requestId: lookupRequestId,
+            });
+            if (result.verified && isTranzakAmountSufficient(result, paymentRow)) {
+              activatePaymentAndUserPlan(paymentRow, {
+                transactionId: result.requestId,
+                payerPhone: result.payer,
+                referenceCode: result.mchTransactionRef || result.requestId || paymentRow.reference_code,
+              });
+            }
           }
         }
       }
@@ -2138,10 +3130,11 @@ async function startServer() {
       res.status(403).json({ error: 'Pwomosyon otomatik yo kanpe pou tout platfòm nan pa Administrasyon an.' });
       return;
     }
-    if (!hasUserFullAccess(userRow)) {
+    const onChristmas = isChristmasPlanRow(userRow);
+    if (!hasUserFullAccess(userRow) && !onChristmas) {
       res.status(403).json({
         error:
-          'Plan 500 Gdes la se pou piblikasyon konteni sèlman. Pran Plan Pro 1,000 Gdes ($1.43 USD) pou pwomouvwa difizyon ak konteni otomatikman.',
+          'Plan 1,000 Gdes ($1.43 USD) la se pou piblikasyon konteni sèlman. Debloke Plan Nwèl Gratis (pataje APK) pou pwomosyon Desanm sou INFLU/Fil Aktyalite oswa pran Plan Pro 2,000 Gdes ($2.86 USD).',
         code: 'PLAN_UPGRADE_REQUIRED',
       });
       return;
@@ -2158,23 +3151,59 @@ async function startServer() {
       const post = db
         .prepare('SELECT * FROM posts WHERE id = ? AND user_id = ?')
         .get(targetId, req.userId) as any;
-      if (!post) {
+      const influPost = !post
+        ? (db
+            .prepare('SELECT * FROM influ_network_posts WHERE id = ? AND user_id = ?')
+            .get(targetId, req.userId) as any)
+        : null;
+      if (!post && !influPost) {
         res.status(404).json({ error: 'Post not found.' });
         return;
       }
-      const pRows = db
-        .prepare('SELECT platform FROM post_platform_statuses WHERE post_id = ?')
-        .all(targetId) as Array<{ platform: SocialPlatform }>;
-      const channels =
-        pRows.length > 0 ? pRows.map((r) => r.platform) : getAllowedPlatformsForUser(userRow);
+
+      const targetTitle = post?.title || influPost?.title || 'Creator Release';
+      const targetContent = post?.content || influPost?.content || targetTitle || '';
+
+      let creditsBalance: number | undefined;
+      try {
+        const spendRes = spendUserCredits({
+          userId: req.userId!,
+          actionKey: 'auto_promote',
+          creditsCost: getActionCreditCostForUser(userRow, 'autoPromote'),
+          note: `Pwomosyon Turbo pòs: ${targetTitle || targetId}`,
+        });
+        creditsBalance = spendRes.balanceAfter;
+      } catch (err: any) {
+        res.status(err?.status || 402).json({
+          error: err?.message,
+          code: err?.code,
+          requiredCredits: err?.requiredCredits,
+          balanceCredits: err?.balanceCredits,
+          pricing: err?.pricing,
+        });
+        return;
+      }
+
+      const pRows = post
+        ? (db
+            .prepare('SELECT platform FROM post_platform_statuses WHERE post_id = ?')
+            .all(targetId) as Array<{ platform: SocialPlatform }>)
+        : [];
+      const channels: SocialPlatform[] =
+        pRows.length > 0
+          ? pRows.map((r) => r.platform)
+          : onChristmas
+            ? ['facebook', 'x', 'linkedin', 'pinterest']
+            : getAllowedPlatformsForUser(userRow);
       const campaign = executeAutoPromotion(req.userId!, {
         targetType: 'post',
         targetId,
-        title: post.title || 'Creator Release',
-        baseContent: post.content || post.title || '',
+        title: targetTitle,
+        baseContent: targetContent,
         channels,
+        influPostId: influPost?.id || null,
       });
-      res.status(201).json({ campaign });
+      res.status(201).json({ campaign, creditsBalance });
       return;
     }
 
@@ -2185,6 +3214,27 @@ async function startServer() {
       res.status(404).json({ error: 'Live session not found.' });
       return;
     }
+
+    let creditsBalance: number | undefined;
+    try {
+      const spendRes = spendUserCredits({
+        userId: req.userId!,
+        actionKey: 'auto_promote',
+        creditsCost: getActionCreditCostForUser(userRow, 'autoPromote'),
+        note: `Pwomosyon Turbo Live: ${live.title || targetId}`,
+      });
+      creditsBalance = spendRes.balanceAfter;
+    } catch (err: any) {
+      res.status(err?.status || 402).json({
+        error: err?.message,
+        code: err?.code,
+        requiredCredits: err?.requiredCredits,
+        balanceCredits: err?.balanceCredits,
+        pricing: err?.pricing,
+      });
+      return;
+    }
+
     const channels = JSON.parse(live.platforms || '[]') as SocialPlatform[];
     const campaign = executeAutoPromotion(req.userId!, {
       targetType: 'live',
@@ -2193,7 +3243,7 @@ async function startServer() {
       baseContent: live.title || 'Live stream on Influ',
       channels,
     });
-    res.status(201).json({ campaign });
+    res.status(201).json({ campaign, creditsBalance });
   });
 
   // --- Connected Social Accounts Routes ---
@@ -3654,7 +4704,7 @@ async function startServer() {
     const allowedPlatforms = getAllowedPlatformsForUser(userRow);
     if (allowedPlatforms.length === 0) {
       res.status(403).json({
-        error: 'Choose an active plan (500 Gdes/mwa or 1,000 Gdes/mwa) to connect social networks.',
+        error: 'Chwazi yon plan peye (1,000 Gdes/$1.43 USD oswa 2,000 Gdes/$2.86 USD) pou konekte API rezo sosyal yo.',
         code: 'PLAN_REQUIRED',
       });
       return;
@@ -3730,7 +4780,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/claim', (req, res) => {
+  app.post('/api/admin/claim', authLimiter, (req, res) => {
     if (process.env.ADMIN_PASSCODE) {
       res.status(400).json({ error: 'ADMIN_PASSCODE secret is configured; sign in using the passcode.' });
       return;
@@ -3764,13 +4814,14 @@ async function startServer() {
       passwordHash,
       adminRow.id
     );
+    updateUserPeriphery(adminRow.id, computeNetworkPeripheryHash(req));
     const token = createSession(adminRow.id);
     setSessionCookie(req, res, token);
     const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(adminRow.id);
     res.json({ token, user: mapUserRow(updated) });
   });
 
-  app.post('/api/admin/login', (req, res) => {
+  app.post('/api/admin/login', authLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
 
@@ -3791,9 +4842,7 @@ async function startServer() {
     const envPass = process.env.ADMIN_PASSCODE;
     let valid = false;
     if (email === SUPER_ADMIN_EMAIL && envPass && envPass.length > 0) {
-      const a = Buffer.from(password);
-      const b = Buffer.from(envPass);
-      valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      valid = timingSafeTokenEqual(password, envPass);
     } else if (adminRow.password_hash) {
       valid = verifyPassword(password, adminRow.password_hash);
     } else {
@@ -3806,6 +4855,7 @@ async function startServer() {
       return;
     }
 
+    updateUserPeriphery(adminRow.id, computeNetworkPeripheryHash(req));
     const token = createSession(adminRow.id);
     setSessionCookie(req, res, token);
     res.json({ token, user: mapUserRow(adminRow) });
@@ -3821,6 +4871,9 @@ async function startServer() {
       db.prepare('SELECT COUNT(*) as c FROM connected_accounts WHERE connected = 1').get() as any
     ).c;
     const liveStreamsCount = (db.prepare('SELECT COUNT(*) as c FROM live_streams').get() as any).c;
+    const activeChristmasCount = (
+      db.prepare("SELECT COUNT(*) as c FROM users WHERE subscription_plan = 'christmas_apk' AND subscription_status = 'active' AND is_vip = 0 AND role = 'creator'").get() as any
+    ).c;
     const activeStarterCount = (
       db.prepare("SELECT COUNT(*) as c FROM users WHERE subscription_plan = 'starter_500' AND subscription_status = 'active' AND is_vip = 0 AND role = 'creator'").get() as any
     ).c;
@@ -3830,21 +4883,30 @@ async function startServer() {
     const pendingPaymentsCount = (
       db.prepare("SELECT COUNT(*) as c FROM plan_payments WHERE status = 'pending'").get() as any
     ).c;
-    const monthlyRevenueHtg = activeStarterCount * 500 + activeProCount * 1000;
+    const monthlyRevenueHtg = activeStarterCount * 1000 + activeProCount * 2000;
     const customNetworks = getCustomNetworks();
     const promotions = getPromotionCampaigns();
     const notifications = getAllNotificationsAdmin();
     const supportTickets = getAllSupportTicketsAdmin();
     const masterControls = getMasterAppControls();
+    const ads = getAds();
+    const adRequests = getAllAdRequestsAdmin();
+    const pendingAdRequestsCount = adRequests.filter(
+      (r) => r.status === 'pending' || r.status === 'under_review'
+    ).length;
+    const christmasConfig = getChristmasPromoConfig(getAppUrl(req));
     const openSupportTicketsCount = supportTickets.filter((t) => t.status === 'open').length;
 
-    const influMonetization = getInfluMonetizationSummary(getAppUrl(req));
+    const isPrimarySuperAdmin =
+      (req as AuthedRequest).userEmail?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+    const influMonetization = isPrimarySuperAdmin ? getInfluMonetizationSummary(getAppUrl(req)) : null;
 
     const users = db
       .prepare(`
         SELECT u.id, u.email, u.role, u.is_vip, u.influ_publish_access, u.influ_admission_status,
                u.influ_admission_note, u.display_name, u.handle, u.auth_provider, u.created_at,
                u.subscription_plan, u.subscription_status, u.account_status,
+               COALESCE((SELECT cw.credits_balance FROM creator_wallets cw WHERE cw.user_id = u.id), 0) as credits_balance,
                (SELECT COUNT(*) FROM connected_accounts ca WHERE ca.user_id = u.id AND ca.connected = 1) as connected_count,
                (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) as posts_count
         FROM users u
@@ -3880,6 +4942,7 @@ async function startServer() {
         publishedPosts,
         connectedAccountsCount,
         liveStreamsCount,
+        activeChristmasCount,
         activeStarterCount,
         activeProCount,
         monthlyRevenueHtg,
@@ -3888,9 +4951,12 @@ async function startServer() {
         customNetworksCount: customNetworks.length,
         openSupportTicketsCount,
         notificationsCount: notifications.length,
-        influNetworkPostsCount: influMonetization.totalNetworkPosts,
-        influSubscribersCount: influMonetization.totalSubscribers,
-        influRevenueHtg: influMonetization.totalRevenueHtg,
+        influNetworkPostsCount: influMonetization?.totalNetworkPosts || 0,
+        influSubscribersCount: influMonetization?.totalSubscribers || 0,
+        influRevenueHtg: influMonetization?.totalRevenueHtg || 0,
+        adsCount: ads.length,
+        adClicksCount: ads.reduce((sum, a) => sum + a.clicks, 0),
+        pendingAdRequestsCount,
       },
       users: users.map((u) => {
         const mapped = mapUserRow(u);
@@ -3908,6 +4974,8 @@ async function startServer() {
           subscriptionPlan: mapped.subscriptionPlan,
           subscriptionStatus: mapped.subscriptionStatus,
           accountStatus: mapped.accountStatus,
+          apkShareCount: mapped.apkShareCount,
+          creditsBalance: Number(Number(u.credits_balance || 0).toFixed(2)),
           connectedCount: Number(u.connected_count || 0),
           postsCount: Number(u.posts_count || 0),
           createdAt: mapped.createdAt,
@@ -3929,6 +4997,8 @@ async function startServer() {
       })),
       payments: getPlanPayments(),
       paymentConfig: getPaymentConfig(),
+      creditPricing: getCreditPricingConfig(),
+      creditTransactions: isPrimarySuperAdmin ? listCreditTransactions(80) : undefined,
       liveSessions: liveSessionsRows.map((ls) => ({
         id: ls.id,
         userId: ls.user_id,
@@ -3947,13 +5017,222 @@ async function startServer() {
       masterControls,
       auditLogs: getAdminAuditLogs(),
       disabledPlatforms: getDisabledPlatforms(),
-      envReadiness: SocialPublisherService.getEnvReadiness(),
+      envReadiness: {
+        ...SocialPublisherService.getEnvReadiness(),
+        serpApi: isSerpApiConfigured(),
+      },
       metaConfigId: getActiveMetaConfigId(),
       tiktokVerificationFiles: getTikTokVerificationFiles(),
       domainVerification: getDomainVerificationTokens(),
-      influMonetization,
+      influMonetization: isPrimarySuperAdmin ? influMonetization : undefined,
+      kryptinfluWallet: isPrimarySuperAdmin ? getKryptinfluWalletSummary() : undefined,
+      contentTransactions: isPrimarySuperAdmin ? listContentTransactions(80) : undefined,
+      creatorWithdrawals: isPrimarySuperAdmin ? listAllCreatorWithdrawals(60) : undefined,
+      ...(isPrimarySuperAdmin
+        ? (() => {
+            const safetyData = getAdminSafetyModerationData();
+            const activityRecovery = getPlatformActivityAndRecoverySummary();
+            return {
+              influSafetyIncidents: safetyData.incidents,
+              influAbuseReports: safetyData.reports,
+              visitorsOverview: getAdminVisitorsOverview(),
+              platformActivity: activityRecovery.platformActivity,
+              recoverySummary: activityRecovery.recoverySummary,
+            };
+          })()
+        : {}),
+      ads,
+      adRequests,
+      christmasConfig,
+      domainConfig: getCustomDomainConfig(),
       appUrl: getAppUrl(req),
+      canonicalDomainUrl: getCanonicalAppUrl(req),
     });
+  });
+
+  app.post('/api/admin/recovery/snapshot', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    if (req.userEmail?.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
+      res.status(403).json({ error: 'Sèl Super Admin ki ka kreye snapshot rekiperasyon an.' });
+      return;
+    }
+    const result = createRecoverySnapshot();
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'RECOVERY_SNAPSHOT_CREATED',
+      'database',
+      result.filename,
+      `WAL checkpointed + backup ${result.filename} (${result.sizeBytes} bytes)`
+    );
+    res.json(result);
+  });
+
+  app.get('/api/admin/recovery/export', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    if (req.userEmail?.toLowerCase() !== SUPER_ADMIN_EMAIL.toLowerCase()) {
+      res.status(403).json({ error: 'Sèl Super Admin ki ka telechaje backup la.' });
+      return;
+    }
+    const dump = exportRecoveryDump();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="influ-recovery-backup-${stamp}.json"`
+    );
+    res.send(JSON.stringify(dump, null, 2));
+  });
+
+  app.get('/api/admin/ads', requireAuth, requireAdmin, (_req, res) => {
+    res.json({ ads: getAds() });
+  });
+
+  app.get('/api/admin/ad-requests', requireAuth, requireAdmin, (_req, res) => {
+    res.json({ requests: getAllAdRequestsAdmin() });
+  });
+
+  app.post('/api/admin/ad-requests/:id/review', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const statusRaw = String(req.body?.status || '').trim();
+    if (!['pending', 'under_review', 'approved', 'rejected'].includes(statusRaw)) {
+      res.status(400).json({ error: 'Estati revizyon pa valid.' });
+      return;
+    }
+    const adminNote = String(req.body?.adminNote || '').trim();
+    const updated = reviewAdRequest(id, {
+      status: statusRaw as AdRequestStatus,
+      adminNote,
+      reviewedBy: req.userEmail || SUPER_ADMIN_EMAIL,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Demand piblisite pa jwenn.' });
+      return;
+    }
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'REVIEW_AD_REQUEST',
+      'ad_request',
+      id,
+      `Set ad request from ${updated.advertiserName} to ${updated.status}`
+    );
+    if (updated.contactEmail) {
+      createNotification({
+        title: `Estati Demand Piblisite: ${updated.status.toUpperCase()}`,
+        message: adminNote
+          ? `Demand piblisite pou "${updated.advertiserName}" mete ajou (${updated.status}): ${adminNote}`
+          : `Demand piblisite pou "${updated.advertiserName}" mete ajou (${updated.status}).`,
+        severity: updated.status === 'approved' ? 'success' : updated.status === 'rejected' ? 'warning' : 'info',
+        targetAudience: 'user',
+        targetEmail: updated.contactEmail,
+        createdBy: req.userEmail || SUPER_ADMIN_EMAIL,
+      });
+    }
+    res.json({ ok: true, request: updated });
+  });
+
+  app.post('/api/admin/ads', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const rawTitle = String(req.body?.title || '').trim();
+    const imageUrl = safeMediaOrLinkUrl(req.body?.imageUrl);
+    const videoUrl = safeMediaOrLinkUrl(req.body?.videoUrl);
+    if (!rawTitle && !imageUrl && !videoUrl) {
+      res.status(400).json({ error: 'Ajoute yon videyo, imaj oswa tit pou piblisite a.' });
+      return;
+    }
+    const title = rawTitle || 'Piblisite';
+    const placementRaw = String(req.body?.placement || 'all').trim();
+    const placement = (
+      ['all', 'dashboard', 'feed', 'public_feed'].includes(placementRaw) ? placementRaw : 'all'
+    ) as 'all' | 'dashboard' | 'feed' | 'public_feed';
+
+    const ad = createAd({
+      title,
+      description: String(req.body?.description || '').trim(),
+      ctaLabel: String(req.body?.ctaLabel || 'Vizite').trim(),
+      targetUrl: safeAdTargetUrl(req.body?.targetUrl),
+      imageUrl,
+      videoUrl,
+      sponsorName: String(req.body?.sponsorName || 'Sponsorize').trim(),
+      placement,
+      active: req.body?.active !== false,
+    });
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'CREATE_AD',
+      'ad_placement',
+      ad.id,
+      `Created ad "${ad.title}" (${ad.placement})`
+    );
+    res.status(201).json({ ad });
+  });
+
+  app.patch('/api/admin/ads/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const existing = getAdById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Piblisite pa jwenn.' });
+      return;
+    }
+    const placementRaw = req.body?.placement !== undefined ? String(req.body.placement).trim() : undefined;
+    const ad = updateAd(id, {
+      title: req.body?.title !== undefined ? String(req.body.title).trim() : undefined,
+      description: req.body?.description !== undefined ? String(req.body.description).trim() : undefined,
+      ctaLabel: req.body?.ctaLabel !== undefined ? String(req.body.ctaLabel).trim() : undefined,
+      targetUrl: req.body?.targetUrl !== undefined ? safeAdTargetUrl(req.body.targetUrl) : undefined,
+      imageUrl: req.body?.imageUrl !== undefined ? safeMediaOrLinkUrl(req.body.imageUrl) : undefined,
+      videoUrl: req.body?.videoUrl !== undefined ? safeMediaOrLinkUrl(req.body.videoUrl) : undefined,
+      sponsorName: req.body?.sponsorName !== undefined ? String(req.body.sponsorName).trim() : undefined,
+      placement:
+        placementRaw && ['all', 'dashboard', 'feed', 'public_feed'].includes(placementRaw)
+          ? (placementRaw as 'all' | 'dashboard' | 'feed' | 'public_feed')
+          : undefined,
+      active: req.body?.active !== undefined ? Boolean(req.body.active) : undefined,
+    });
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'UPDATE_AD',
+      'ad_placement',
+      id,
+      `Updated ad "${ad?.title}" (active=${ad?.active})`
+    );
+    res.json({ ad });
+  });
+
+  app.delete('/api/admin/ads/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const ok = deleteAd(id);
+    if (!ok) {
+      res.status(404).json({ error: 'Piblisite pa jwenn.' });
+      return;
+    }
+    logAdminAction(req.userEmail || SUPER_ADMIN_EMAIL, 'DELETE_AD', 'ad_placement', id, `Deleted ad ${id}`);
+    res.json({ ok: true });
+  });
+
+  app.put('/api/admin/christmas-config', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const apkRaw =
+      req.body?.apkDownloadUrl !== undefined ? String(req.body.apkDownloadUrl || '').trim() : undefined;
+    const safeApk =
+      apkRaw === undefined
+        ? undefined
+        : apkRaw === ''
+          ? ''
+          : safeMediaOrLinkUrl(apkRaw) || (apkRaw.startsWith('/') ? apkRaw : '');
+    const config = setChristmasPromoConfig(
+      {
+        christmasPromoEnabled:
+          req.body?.christmasPromoEnabled !== undefined ? Boolean(req.body.christmasPromoEnabled) : undefined,
+        apkDownloadUrl: safeApk,
+        ayrshareFutureMode:
+          req.body?.ayrshareFutureMode !== undefined ? Boolean(req.body.ayrshareFutureMode) : undefined,
+      },
+      getAppUrl(req)
+    );
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'UPDATE_CHRISTMAS_CONFIG',
+      'config',
+      'christmas_promo',
+      `Christmas=${config.christmasPromoEnabled}, AyrshareFuture=${config.ayrshareFutureMode}`
+    );
+    res.json({ ok: true, config });
   });
 
   app.put('/api/admin/config', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
@@ -4056,6 +5335,22 @@ async function startServer() {
     res.json({ ok: true, domainVerification: getDomainVerificationTokens() });
   });
 
+  app.put('/api/admin/domain-config', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const updated = setCustomDomainConfig({
+      domain: req.body?.domain,
+      httpsEnabled: req.body?.httpsEnabled,
+      forceCanonicalShareLinks: req.body?.forceCanonicalShareLinks,
+    });
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'UPDATE_CUSTOM_DOMAIN',
+      'config',
+      updated.domain,
+      `Configured canonical domain ${updated.canonicalUrl} (HTTPS: ${updated.httpsEnabled ? 'ON' : 'OFF'})`
+    );
+    res.json({ ok: true, domainConfig: updated });
+  });
+
   app.post('/api/admin/admins', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const displayName = String(req.body?.displayName || '').trim();
@@ -4139,7 +5434,7 @@ async function startServer() {
   app.put('/api/admin/users/:id/plan', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const targetId = String(req.params.id);
     const planRaw = String(req.body?.subscriptionPlan || 'none');
-    if (planRaw !== 'none' && planRaw !== 'starter_500' && planRaw !== 'pro_1000') {
+    if (planRaw !== 'none' && planRaw !== 'christmas_apk' && planRaw !== 'starter_500' && planRaw !== 'pro_1000') {
       res.status(400).json({ error: 'Invalid subscription plan.' });
       return;
     }
@@ -4161,11 +5456,20 @@ async function startServer() {
         ? new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString()
         : null;
 
-    db.prepare(`
-      UPDATE users
-      SET subscription_plan = ?, subscription_status = ?, subscription_expires_at = ?
-      WHERE id = ?
-    `).run(nextPlan, nextStatus, expiresAt, targetId);
+    if (nextPlan === 'christmas_apk' && nextStatus === 'active') {
+      db.prepare(`
+        UPDATE users
+        SET subscription_plan = ?, subscription_status = ?, subscription_expires_at = ?,
+            influ_publish_access = 1, influ_admission_status = 'approved'
+        WHERE id = ?
+      `).run(nextPlan, nextStatus, expiresAt, targetId);
+    } else {
+      db.prepare(`
+        UPDATE users
+        SET subscription_plan = ?, subscription_status = ?, subscription_expires_at = ?
+        WHERE id = ?
+      `).run(nextPlan, nextStatus, expiresAt, targetId);
+    }
 
     logAdminAction(
       req.userEmail || SUPER_ADMIN_EMAIL,
@@ -4886,7 +6190,7 @@ async function startServer() {
       ['info', 'success', 'warning', 'promo'].includes(sevRaw) ? sevRaw : 'info'
     ) as NotificationSeverity;
     const targetAudience = (
-      ['all', 'pro_1000', 'starter_500', 'user'].includes(audRaw) ? audRaw : 'all'
+      ['all', 'christmas_apk', 'pro_1000', 'starter_500', 'user'].includes(audRaw) ? audRaw : 'all'
     ) as NotificationAudience;
 
     if (targetAudience === 'user' && (!targetEmail || !targetEmail.includes('@'))) {
@@ -5011,10 +6315,34 @@ async function startServer() {
     res.json({ ok: true, masterControls: next });
   });
 
-  // --- Hashtag Generator ---
+  // --- Hashtag Generator (Gemini + SerpApi Trends) ---
   app.post('/api/hashtags', requireAuth, async (req, res) => {
     const content = String(req.body?.content || '').trim();
-    const fallback = extractSmartHashtags(content);
+    const fallbackSet = new Set<string>(extractSmartHashtags(content));
+    let serpTrends: string[] = [];
+
+    if (isSerpApiConfigured() && content.length >= 4) {
+      try {
+        const serp = await querySerpApi('google', content.slice(0, 80));
+        if (serp) {
+          serpTrends = serp.relatedSearches.slice(0, 6);
+          for (const term of serpTrends) {
+            const camel = term
+              .split(/\s+/)
+              .map((w) => w.replace(/[^A-Za-z0-9]/g, ''))
+              .filter(Boolean)
+              .slice(0, 3)
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join('');
+            if (camel.length >= 3 && camel.length <= 28) {
+              fallbackSet.add(`#${camel}`);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking SerpApi enrichment
+      }
+    }
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (apiKey && apiKey !== 'MY_GEMINI_API_KEY' && content.length > 10) {
@@ -5023,9 +6351,13 @@ async function startServer() {
           apiKey,
           httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         });
+        const trendsContext =
+          serpTrends.length > 0
+            ? `\n\nLive Google trending related searches (use if relevant): ${serpTrends.join(', ')}`
+            : '';
         const response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `Return 5 concise, high-signal social media hashtags (each starting with #, space-separated, no extra commentary) for this creator post:\n\n${content}`,
+          contents: `Return 5 concise, high-signal social media hashtags (each starting with #, space-separated, no extra commentary) for this creator post:\n\n${content}${trendsContext}`,
         });
         const rawText = response.text || '';
         const tags = rawText
@@ -5037,14 +6369,66 @@ async function startServer() {
           return;
         }
       } catch {
-        // Return fallback tags only if content extraction fails
+        // Return extracted/trend-enriched tags if Gemini fails
       }
     }
 
-    res.json({ hashtags: fallback });
+    res.json({ hashtags: Array.from(fallbackSet).slice(0, 6) });
   });
 
-  // --- AI Influencer Growth Coach (Server-side Gemini SDK) ---
+  // --- Live SerpApi Trend & Competitor Research for INFLU AIs ---
+  app.post('/api/ai/serp-research', requireAuth, async (req: AuthedRequest, res) => {
+    const controls = getMasterAppControls();
+    const userRow = db.prepare('SELECT role FROM users WHERE id = ?').get(req.userId) as
+      | { role: string }
+      | undefined;
+    if (!userRow) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const isAdmin = userRow.role === 'super_admin' || userRow.role === 'admin';
+    if (!controls.aiCoachEnabled && !isAdmin) {
+      res.status(403).json({
+        error: 'Konseye IA ak rechèch tandans yo dezaktive pou kounye a pa Administrasyon INFLU.',
+      });
+      return;
+    }
+
+    if (!isSerpApiConfigured()) {
+      res.status(503).json({
+        error: 'SERPAPI_API_KEY poko mete nan Settings > Secrets sou sèvè a.',
+      });
+      return;
+    }
+
+    const query = String(req.body?.query || '').trim();
+    if (query.length < 2 || query.length > 160) {
+      res.status(400).json({ error: 'Ekri yon sijè rechèch ki gen ant 2 ak 160 karaktè.' });
+      return;
+    }
+
+    const rawEngine = String(req.body?.engine || 'google') as SerpResearchEngine;
+    const engine: SerpResearchEngine = SERP_ENGINE_ALLOWLIST.has(rawEngine)
+      ? rawEngine
+      : 'google';
+
+    try {
+      const data = await querySerpApi(engine, query);
+      if (!data) {
+        res.status(503).json({
+          error: 'SerpApi pa ka reponn kounye a. Verifye SERPAPI_API_KEY nan Settings > Secrets.',
+        });
+        return;
+      }
+      res.json(data);
+    } catch (err: any) {
+      res.status(502).json({
+        error: err?.message || 'Rechèch SerpApi echwe. Tanpri eseye ankò.',
+      });
+    }
+  });
+
+  // --- AI Influencer Growth Coach (Server-side Gemini SDK + SerpApi Live Grounding) ---
   app.post('/api/ai/coach', requireAuth, async (req: AuthedRequest, res) => {
     const controls = getMasterAppControls();
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
@@ -5105,11 +6489,55 @@ async function startServer() {
             .join(', ')
         : 'Pa gen rezo konekte ankò';
 
+    const useWebResearch = req.body?.useWebResearch !== false;
+    const serpConnected = isSerpApiConfigured();
+    let webContextBlock = '';
+    const sources: Array<{ title: string; link: string; snippet?: string }> = [];
+
+    if (useWebResearch && serpConnected) {
+      try {
+        const serpEngine: SerpResearchEngine =
+          /\b(youtube|shorts|reel|reels|tiktok|videyo|video)\b/i.test(message)
+            ? 'youtube'
+            : 'google';
+        const serpData = await querySerpApi(serpEngine, message.slice(0, 110));
+        if (serpData && (serpData.results.length > 0 || serpData.relatedSearches.length > 0)) {
+          const topResults = serpData.results.slice(0, 4);
+          for (const r of topResults) {
+            sources.push({
+              title: r.title,
+              link: r.link,
+              snippet: r.snippet,
+            });
+          }
+          const lines = topResults.map(
+            (r, i) => `${i + 1}. ${r.title}${r.source ? ` (${r.source})` : ''} — ${r.snippet || r.link}`
+          );
+          const relatedLine =
+            serpData.relatedSearches.length > 0
+              ? `Rechèch popilè ki lye: ${serpData.relatedSearches.slice(0, 5).join(', ')}`
+              : '';
+          webContextBlock = [
+            '',
+            `[DÈNYE DONE WEB AN DIRÈK VIA SERPAPI (${serpEngine.toUpperCase()})]`,
+            ...lines,
+            relatedLine,
+            'Sèvi ak enfòmasyon reyèl sa yo si yo itil pou sijè a, epi pa janm envante estatistik ki pa la.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+      } catch {
+        // Continue with Gemini even if live SerpApi call fails or times out
+      }
+    }
+
     const systemInstruction = [
       'Ou se "Konseye Enfliyansè INFLU", yon estratejis kwasans sosyal ak kreyatè konteni pwofesyonèl.',
       'Reponn nan menm lang itilizatè a ekri (pa defo Kreyòl Ayisyen klè, pratik, ankourajan, epi kout ak pwen aksyonab).',
+      'Kenbe chak repons kout, dirèk, epi fasil pou li (4 a 8 pwen oswa fraz aksyonab max).',
       `Pwofil kreyatè a: Non=${mappedUser.displayName}, Plan=${mappedUser.subscriptionPlan}, Estati VIP=${mappedUser.isVip ? 'Wi' : 'Non'}, Piblikasyon total=${postsCountRow?.total || 0}, Rezo konekte=${accountSummary}.`,
-      'Bay konsèy konkrè sou: hooks 3 premye segonn, kalandriye piblikasyon, Reels/TikTok/Shorts/Live, angajman odyans, ak monetizasyon. Pa janm envante estatistik ki pa egziste.',
+      'Bay konsèy konkrè sou: hooks 3 premye segonn, kalandriye piblikasyon, Reels/TikTok/Shorts/Live, angajman odyans, tandans Google/YouTube, ak monetizasyon. Pa janm envante estatistik ki pa egziste.',
     ].join('\n');
 
     try {
@@ -5121,12 +6549,10 @@ async function startServer() {
         model: 'gemini-4-hydrogen',
         contents: [
           ...safeHistory,
-          { role: 'user', parts: [{ text: message.slice(0, 2000) }] },
+          { role: 'user', parts: [{ text: `${message.slice(0, 2000)}${webContextBlock}` }] },
         ],
         config: {
           systemInstruction,
-          temperature: 0.7,
-          maxOutputTokens: 700,
         },
       });
       const reply = String(response.text || '').trim();
@@ -5134,7 +6560,7 @@ async function startServer() {
         res.status(502).json({ error: 'Konseye IA pa voye okenn repons. Eseye ankò.' });
         return;
       }
-      res.json({ reply });
+      res.json({ reply, sources, serpConnected });
     } catch (err: any) {
       res.status(502).json({
         error: err?.message || 'Konseye IA poko disponib pou kounye a. Tanpri eseye ankò pita.',
@@ -5185,10 +6611,12 @@ async function startServer() {
       res.status(503).json({ error: controls.maintenanceMessage });
       return;
     }
-    if (publishToInflu && !isAdmin && !userRow?.influ_publish_access) {
+    const onChristmas = isChristmasPlanRow(userRow);
+    const canInfluDirect = isAdmin || Boolean(userRow?.influ_publish_access) || onChristmas;
+    if (publishToInflu && !canInfluDirect) {
       res.status(403).json({
         error:
-          'Se sèlman Super Admin nan oswa itilizatè li bay admisyon ki ka pibliye dirèkteman sou rezo INFLU. Fè yon demand admisyon.',
+          'Pataje APK a pou debloke Plan Nwèl Gratis la, oswa mande Super Admin nan admisyon pou pibliye sou Rezo INFLU.',
         code: 'INFLU_ADMISSION_REQUIRED',
       });
       return;
@@ -5208,8 +6636,9 @@ async function startServer() {
     if (action !== 'draft' && requestedPlatforms.length > 0) {
       if (allowedByPlan.length === 0) {
         res.status(403).json({
-          error:
-            'Choose an active plan (500 Gdes / $0.71 USD or 1,000 Gdes / $1.43 USD) before publishing.',
+          error: onChristmas
+            ? 'Plan Nwèl Gratis la pibliye sou Rezo INFLU, Google Search ak Fil Aktyalite Piblik Facebook/rezo yo san API pwofil. Pita lè Plan Nwèl la fini, chwazi 1,000 Gdes ($1.43 USD) oswa 2,000 Gdes ($2.86 USD) pou API ak Ayrshare.'
+            : 'Chwazi Plan Nwèl Gratis la (pataje APK), 1,000 Gdes ($1.43 USD) oswa 2,000 Gdes ($2.86 USD) anvan ou pibliye.',
           code: 'PLAN_REQUIRED',
         });
         return;
@@ -5217,15 +6646,15 @@ async function startServer() {
       if ((format === 'live' || contentMode === 'live') && !fullAccess) {
         res.status(403).json({
           error:
-            'Plan 500 Gdes ($0.71 USD) la se pou piblikasyon konteni sèlman. Pran Plan Pro 1,000 Gdes ($1.43 USD) pou fè Live.',
+            'Plan 1,000 Gdes ($1.43 USD) la se pou piblikasyon konteni sèlman. Pran Plan Pro 2,000 Gdes ($2.86 USD) pou fè Live.',
           code: 'PLAN_UPGRADE_REQUIRED',
         });
         return;
       }
-      if (autoPromote && !fullAccess) {
+      if (autoPromote && !fullAccess && !onChristmas) {
         res.status(403).json({
           error:
-            'Pwomosyon otomatik disponib sèlman sou Plan Pro 1,000 Gdes ($1.43 USD) ak VIP.',
+            'Pwomosyon otomatik disponib sou Plan Nwèl Gratis (Fil Aktyalite/INFLU), Plan Pro 2,000 Gdes ($2.86 USD) ak VIP.',
           code: 'PLAN_UPGRADE_REQUIRED',
         });
         return;
@@ -5233,9 +6662,9 @@ async function startServer() {
       const blockedByPlan = requestedPlatforms.filter((p) => !allowedByPlan.includes(p));
       if (blockedByPlan.length > 0) {
         res.status(403).json({
-          error: `Your current plan does not include ${blockedByPlan
+          error: `Plan ou a poko gen ${blockedByPlan
             .map((p) => getPlatformDisplayName(p))
-            .join(', ')}. Upgrade to Plan Pro (1,000 Gdes / $1.43 USD) for Full Access.`,
+            .join(', ')}. Pase nan Plan Pro (2,000 Gdes / $2.86 USD) pou Full Access.`,
           code: 'PLAN_UPGRADE_REQUIRED',
         });
         return;
@@ -5256,6 +6685,62 @@ async function startServer() {
     if (action === 'schedule' && (!scheduledFor || Number.isNaN(Date.parse(scheduledFor)))) {
       res.status(400).json({ error: 'Provide a valid future date and time to schedule.' });
       return;
+    }
+
+    if (publishToInflu && action === 'publish') {
+      const restriction = isUserSafetyRestricted(req.userId!);
+      if (restriction.restricted) {
+        res.status(403).json({
+          error:
+            'Kont ou gen yon restriksyon sekirite tanporè akoz konteni ki vyole règleman kont vyolans, asèlman oswa chantaj.',
+          code: 'SAFETY_RESTRICTED',
+        });
+        return;
+      }
+      const safety = moderateInfluContent([title, content]);
+      if (!safety.allowed && safety.category) {
+        recordSafetyIncidentAndMaybeRestrict({
+          userId: req.userId!,
+          surface: 'post',
+          category: safety.category,
+          matchedTerms: safety.matchedTerms,
+          excerpt: `${title || ''} ${content || ''}`,
+        });
+        res.status(422).json({ error: safety.reasonHt, code: 'SAFETY_BLOCKED' });
+        return;
+      }
+    }
+
+    let updatedCreditsBalance: number | undefined;
+    const isPublishingOrScheduling = action === 'publish' || action === 'schedule';
+    if (isPublishingOrScheduling && userRow?.role !== 'super_admin') {
+      const baseActionCost =
+        selectedPlatforms.length > 0
+          ? getActionCreditCostForUser(userRow, 'publishPost')
+          : getActionCreditCostForUser(userRow, 'publishInflu');
+      const promoCost =
+        action === 'publish' && autoPromote && (fullAccess || onChristmas)
+          ? getActionCreditCostForUser(userRow, 'autoPromote')
+          : 0;
+      const totalCreditsCost = Number((baseActionCost + promoCost).toFixed(2));
+      try {
+        const spendRes = spendUserCredits({
+          userId: req.userId!,
+          actionKey: selectedPlatforms.length > 0 ? 'publish_post' : 'publish_influ',
+          creditsCost: totalCreditsCost,
+          note: `${action === 'schedule' ? 'Pwogramasyon' : 'Piblikasyon'}${promoCost > 0 ? ' + Pwomosyon Turbo' : ''}: ${(title || content || 'Pòs').slice(0, 60)}`,
+        });
+        updatedCreditsBalance = spendRes.balanceAfter;
+      } catch (err: any) {
+        res.status(err?.status || 402).json({
+          error: err?.message,
+          code: err?.code,
+          requiredCredits: err?.requiredCredits,
+          balanceCredits: err?.balanceCredits,
+          pricing: err?.pricing,
+        });
+        return;
+      }
     }
 
     const postId = `post_${crypto.randomUUID()}`;
@@ -5368,11 +6853,6 @@ async function startServer() {
       }
 
       for (const r of results) {
-        const isLive = r.mode === 'live_api';
-        const impressions = r.status === 'published' && !isLive ? Math.floor(800 + Math.random() * 2400) : 0;
-        const likes = r.status === 'published' && !isLive ? Math.floor(impressions * 0.075) : 0;
-        const comments = r.status === 'published' && !isLive ? Math.floor(likes * 0.08) : 0;
-        const shares = r.status === 'published' && !isLive ? Math.floor(likes * 0.05) : 0;
         insertStatus.run(
           `pps_${crypto.randomUUID()}`,
           postId,
@@ -5382,24 +6862,39 @@ async function startServer() {
           r.externalPostId || null,
           r.externalUrl || null,
           r.status === 'failed' ? r.detail : null,
-          impressions,
-          likes,
-          comments,
-          shares,
+          0,
+          0,
+          0,
+          0,
           nowIso
         );
       }
 
       let promotionCampaign = null;
-      if (autoPromote && fullAccess) {
+      const promoChannels: SocialPlatform[] =
+        selectedPlatforms.length > 0
+          ? selectedPlatforms
+          : onChristmas
+            ? ['facebook', 'x', 'linkedin', 'pinterest']
+            : [];
+      if ((autoPromote && (fullAccess || onChristmas)) || (onChristmas && influNetworkPost)) {
         promotionCampaign = executeAutoPromotion(req.userId!, {
           targetType: 'post',
           targetId: postId,
           title: title || 'New Release',
           baseContent: content,
-          channels: selectedPlatforms,
+          channels: promoChannels.length > 0 ? promoChannels : ['facebook', 'x', 'linkedin'],
         });
       }
+
+      const encodedUrl = encodeURIComponent(magneticBarUrl);
+      const encodedQuote = encodeURIComponent(`${title ? `${title} — ` : ''}${content.slice(0, 140)}`.trim());
+      const publicFeedShareUrls = {
+        facebookFeed: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}&quote=${encodedQuote}`,
+        xFeed: `https://twitter.com/intent/tweet?url=${encodedUrl}&text=${encodedQuote}`,
+        linkedinFeed: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
+        whatsapp: `https://wa.me/?text=${encodeURIComponent(`${title || 'Gade piblikasyon mwen sou INFLU'}: ${magneticBarUrl}`)}`,
+      };
 
       const created = getPostsForUser(req.userId!).find((p) => p.id === postId);
       res.status(201).json({
@@ -5408,6 +6903,8 @@ async function startServer() {
         promotionCampaign,
         influNetworkPost,
         influMagneticUrl: magneticBarUrl,
+        publicFeedShareUrls,
+        creditsBalance: updatedCreditsBalance,
       });
       return;
     }
@@ -5451,6 +6948,28 @@ async function startServer() {
     if (allowedByPlan.length === 0) {
       res.status(403).json({ error: 'Activate a subscription plan before publishing.', code: 'PLAN_REQUIRED' });
       return;
+    }
+
+    let updatedCreditsBalance: number | undefined;
+    if (postRow.status !== 'published' && userRow?.role !== 'super_admin') {
+      try {
+        const spendRes = spendUserCredits({
+          userId: req.userId!,
+          actionKey: 'publish_post',
+          creditsCost: getActionCreditCostForUser(userRow, 'publishPost'),
+          note: `Piblikasyon dirèk pòs: ${(postRow.title || postId).slice(0, 60)}`,
+        });
+        updatedCreditsBalance = spendRes.balanceAfter;
+      } catch (err: any) {
+        res.status(err?.status || 402).json({
+          error: err?.message,
+          code: err?.code,
+          requiredCredits: err?.requiredCredits,
+          balanceCredits: err?.balanceCredits,
+          pricing: err?.pricing,
+        });
+        return;
+      }
     }
 
     const statusRows = db
@@ -5541,7 +7060,12 @@ async function startServer() {
     }
 
     const updated = getPostsForUser(req.userId!).find((p) => p.id === postId);
-    res.json({ post: updated, results, influMagneticUrl: magneticBarUrl });
+    res.json({
+      post: updated,
+      results,
+      influMagneticUrl: magneticBarUrl,
+      creditsBalance: updatedCreditsBalance,
+    });
   });
 
   async function syncEngagementForUserPosts(userId: string, userEmail: string, targetPostId?: string) {
@@ -5588,104 +7112,147 @@ async function startServer() {
     let newNotificationsCount = 0;
     const nowIso = new Date().toISOString();
 
-    for (const postRow of postRows) {
-      const statusRows = db
-        .prepare("SELECT * FROM post_platform_statuses WHERE post_id = ? AND status = 'published'")
-        .all(postRow.id) as any[];
+    await Promise.allSettled(
+      postRows.map(async (postRow) => {
+        const statusRows = db
+          .prepare("SELECT * FROM post_platform_statuses WHERE post_id = ? AND status = 'published'")
+          .all(postRow.id) as any[];
 
-      const postDeltas: string[] = [];
+        const postDeltas: string[] = [];
 
-      for (const sRow of statusRows) {
-        const platform = sRow.platform as SocialPlatform;
-        const syncRes = await SocialPublisherService.syncPostEngagement({
-          platform,
-          account: accountsByPlatform[platform],
-          externalPostId: sRow.external_post_id || null,
-          publishMode: sRow.publish_mode === 'live_api' ? 'live_api' : 'sandbox',
-        });
+        const syncTasks = await Promise.allSettled(
+          statusRows.map(async (sRow) => {
+            const platform = sRow.platform as SocialPlatform;
+            const syncRes = await SocialPublisherService.syncPostEngagement({
+              platform,
+              account: accountsByPlatform[platform],
+              externalPostId: sRow.external_post_id || null,
+              publishMode: sRow.publish_mode === 'live_api' ? 'live_api' : 'sandbox',
+            });
+            return { sRow, platform, syncRes };
+          })
+        );
 
-        const prevImpressions = Number(sRow.impressions || 0);
-        const prevLikes = Number(sRow.likes || 0);
-        const prevComments = Number(sRow.comments || 0);
-        const prevShares = Number(sRow.shares || 0);
+        const linkedInflu = db
+          .prepare(
+            "SELECT views_count, likes_count, comments_count, shares_count, reshares_count FROM influ_network_posts WHERE source_post_id = ? LIMIT 1"
+          )
+          .get(postRow.id) as
+          | {
+              views_count: number;
+              likes_count: number;
+              comments_count: number;
+              shares_count: number;
+              reshares_count: number;
+            }
+          | undefined;
 
-        if (syncRes.status === 'synced') {
-          const nextImpressions =
-            syncRes.impressions !== undefined ? Math.max(0, syncRes.impressions) : prevImpressions;
-          const nextLikes = syncRes.likes !== undefined ? Math.max(0, syncRes.likes) : prevLikes;
-          const nextComments =
-            syncRes.comments !== undefined ? Math.max(0, syncRes.comments) : prevComments;
-          const nextShares = syncRes.shares !== undefined ? Math.max(0, syncRes.shares) : prevShares;
+        for (const task of syncTasks) {
+          if (task.status !== 'fulfilled') continue;
+          const { sRow, platform, syncRes } = task.value;
+          const prevImpressions = Number(sRow.impressions || 0);
+          const prevLikes = Number(sRow.likes || 0);
+          const prevComments = Number(sRow.comments || 0);
+          const prevShares = Number(sRow.shares || 0);
 
-          const deltaLikes = Math.max(0, nextLikes - prevLikes);
-          const deltaComments = Math.max(0, nextComments - prevComments);
-          const deltaShares = Math.max(0, nextShares - prevShares);
+          if (syncRes.status === 'synced') {
+            const nextImpressions =
+              syncRes.impressions !== undefined ? Math.max(0, syncRes.impressions) : prevImpressions;
+            const nextLikes = syncRes.likes !== undefined ? Math.max(0, syncRes.likes) : prevLikes;
+            const nextComments =
+              syncRes.comments !== undefined ? Math.max(0, syncRes.comments) : prevComments;
+            const nextShares = syncRes.shares !== undefined ? Math.max(0, syncRes.shares) : prevShares;
 
-          db.prepare(`
-            UPDATE post_platform_statuses
-            SET impressions = ?, likes = ?, comments = ?, shares = ?, updated_at = ?
-            WHERE id = ?
-          `).run(nextImpressions, nextLikes, nextComments, nextShares, nowIso, sRow.id);
+            const deltaLikes = Math.max(0, nextLikes - prevLikes);
+            const deltaComments = Math.max(0, nextComments - prevComments);
+            const deltaShares = Math.max(0, nextShares - prevShares);
 
-          if (deltaLikes > 0 || deltaComments > 0 || deltaShares > 0) {
-            const parts: string[] = [];
-            if (deltaLikes > 0) parts.push(`+${deltaLikes} Like`);
-            if (deltaComments > 0) parts.push(`+${deltaComments} Kòmantè`);
-            if (deltaShares > 0) parts.push(`+${deltaShares} Share`);
-            postDeltas.push(`${platform.toUpperCase()}: ${parts.join(', ')}`);
+            db.prepare(`
+              UPDATE post_platform_statuses
+              SET impressions = ?, likes = ?, comments = ?, shares = ?, updated_at = ?
+              WHERE id = ?
+            `).run(nextImpressions, nextLikes, nextComments, nextShares, nowIso, sRow.id);
+
+            if (deltaLikes > 0 || deltaComments > 0 || deltaShares > 0) {
+              const parts: string[] = [];
+              if (deltaLikes > 0) parts.push(`+${deltaLikes} Like`);
+              if (deltaComments > 0) parts.push(`+${deltaComments} Kòmantè`);
+              if (deltaShares > 0) parts.push(`+${deltaShares} Share`);
+              postDeltas.push(`${platform.toUpperCase()}: ${parts.join(', ')}`);
+            }
+
+            results.push({
+              postId: postRow.id,
+              platform,
+              status: 'synced',
+              impressions: nextImpressions,
+              likes: nextLikes,
+              comments: nextComments,
+              shares: nextShares,
+              deltaLikes,
+              deltaComments,
+              deltaShares,
+              detail: syncRes.detail,
+            });
+          } else {
+            // Reflect real INFLU Network views/likes/comments/shares when linked
+            const realImp = Math.max(prevImpressions, Number(linkedInflu?.views_count || 0));
+            const realLikes = Math.max(prevLikes, Number(linkedInflu?.likes_count || 0));
+            const realComments = Math.max(prevComments, Number(linkedInflu?.comments_count || 0));
+            const realShares = Math.max(
+              prevShares,
+              Number(linkedInflu?.shares_count || 0) + Number(linkedInflu?.reshares_count || 0)
+            );
+            if (
+              realImp !== prevImpressions ||
+              realLikes !== prevLikes ||
+              realComments !== prevComments ||
+              realShares !== prevShares
+            ) {
+              db.prepare(`
+                UPDATE post_platform_statuses
+                SET impressions = ?, likes = ?, comments = ?, shares = ?, updated_at = ?
+                WHERE id = ?
+              `).run(realImp, realLikes, realComments, realShares, nowIso, sRow.id);
+            }
+            results.push({
+              postId: postRow.id,
+              platform,
+              status: syncRes.status,
+              impressions: realImp,
+              likes: realLikes,
+              comments: realComments,
+              shares: realShares,
+              deltaLikes: Math.max(0, realLikes - prevLikes),
+              deltaComments: Math.max(0, realComments - prevComments),
+              deltaShares: Math.max(0, realShares - prevShares),
+              detail: syncRes.detail,
+            });
           }
-
-          results.push({
-            postId: postRow.id,
-            platform,
-            status: 'synced',
-            impressions: nextImpressions,
-            likes: nextLikes,
-            comments: nextComments,
-            shares: nextShares,
-            deltaLikes,
-            deltaComments,
-            deltaShares,
-            detail: syncRes.detail,
-          });
-        } else {
-          results.push({
-            postId: postRow.id,
-            platform,
-            status: syncRes.status,
-            impressions: prevImpressions,
-            likes: prevLikes,
-            comments: prevComments,
-            shares: prevShares,
-            deltaLikes: 0,
-            deltaComments: 0,
-            deltaShares: 0,
-            detail: syncRes.detail,
-          });
         }
-      }
 
-      if (postDeltas.length > 0 && userEmail) {
-        const snippet = String(postRow.title || postRow.content || 'Piblikasyon').slice(0, 65);
-        createNotification({
-          title: `Nouvo Angajman: ${postDeltas.join(' · ')}`,
-          message: `Piblikasyon "${snippet}" resevwa nouvo entèraksyon:\n${postDeltas.join('\n')}`,
-          severity: 'success',
-          targetAudience: 'user',
-          targetEmail: userEmail,
-          createdBy: 'INFLU Engagement Sync',
-        });
-        newNotificationsCount += 1;
-      }
-    }
+        if (postDeltas.length > 0 && userEmail) {
+          const snippet = String(postRow.title || postRow.content || 'Piblikasyon').slice(0, 65);
+          createNotification({
+            title: `Nouvo Angajman: ${postDeltas.join(' · ')}`,
+            message: `Piblikasyon "${snippet}" resevwa nouvo entèraksyon:\n${postDeltas.join('\n')}`,
+            severity: 'success',
+            targetAudience: 'user',
+            targetEmail: userEmail,
+            createdBy: 'INFLU Engagement Sync',
+          });
+          newNotificationsCount += 1;
+        }
+      })
+    );
 
     const syncedLiveCount = results.filter((r) => r.status === 'synced').length;
     const sandboxCount = results.filter((r) => r.status === 'sandbox').length;
     const summary =
       syncedLiveCount > 0
-        ? `Sync reyisi sou ${syncedLiveCount} rezo reyèl (${newNotificationsCount} nouvo notifikasyon angajman kreye).`
+        ? `Sync reyèl reyisi sou ${syncedLiveCount} rezo (${newNotificationsCount} nouvo notifikasyon angajman).`
         : sandboxCount > 0
-          ? 'Piblikasyon yo anrejistre — konekte kont rezo sosyal ou yo pou rale Like, Kòmantè ak Share dirèk yo.'
+          ? 'Estatistik reyèl INFLU yo mete ajou; konekte OAuth pou rale Like, Kòmantè ak Share dirèk sou lòt rezo yo.'
           : 'Okenn piblikasyon disponib pou sync kounye a.';
 
     return {
@@ -5882,7 +7449,7 @@ async function startServer() {
     if (!hasUserFullAccess(userRow)) {
       res.status(403).json({
         error:
-          'Plan 500 Gdes ($0.71 USD) la se pou piblikasyon konteni sèlman. Pran Plan Pro 1,000 Gdes ($1.43 USD) pou fè difizyon Live ak Pwomosyon otomatik.',
+          'Plan 1,000 Gdes ($1.43 USD) ak Plan Nwèl la pa gen Live Studio. Pran Plan Pro 2,000 Gdes ($2.86 USD) pou fè difizyon Live.',
         code: 'PLAN_UPGRADE_REQUIRED',
       });
       return;
@@ -5892,10 +7459,35 @@ async function startServer() {
     const blocked = platforms.filter((p) => !allowedByPlan.includes(p));
     if (blocked.length > 0) {
       res.status(403).json({
-        error: `Upgrade to Plan Pro (1,000 Gdes / $1.43 USD) to stream to ${blocked.map((p) => getPlatformDisplayName(p)).join(', ')}.`,
+        error: `Pase nan Plan Pro (2,000 Gdes / $2.86 USD) pou difize sou ${blocked.map((p) => getPlatformDisplayName(p)).join(', ')}.`,
         code: 'PLAN_UPGRADE_REQUIRED',
       });
       return;
+    }
+
+    const liveCreditCost =
+      getActionCreditCostForUser(userRow, 'startLive') +
+      (autoPromote && platforms.length > 0 ? getActionCreditCostForUser(userRow, 'autoPromote') : 0);
+    let updatedCreditsBalance: number | undefined;
+    if (liveCreditCost > 0) {
+      try {
+        const spendRes = spendUserCredits({
+          userId: req.userId!,
+          actionKey: 'start_live',
+          creditsCost: liveCreditCost,
+          note: `Difizyon Live${autoPromote ? ' + Pwomosyon Turbo' : ''}: ${title.slice(0, 60)}`,
+        });
+        updatedCreditsBalance = spendRes.balanceAfter;
+      } catch (err: any) {
+        res.status(err?.status || 402).json({
+          error: err?.message,
+          code: err?.code,
+          requiredCredits: err?.requiredCredits,
+          balanceCredits: err?.balanceCredits,
+          pricing: err?.pricing,
+        });
+        return;
+      }
     }
 
     const session = getOrCreateLiveConfig(req.userId!);
@@ -5929,34 +7521,51 @@ async function startServer() {
     const startedAt = new Date().toISOString();
     db.prepare(`
       UPDATE live_streams
-      SET title = ?, platforms = ?, status = 'live', started_at = ?, ended_at = NULL, peak_viewers = 42
+      SET title = ?, platforms = ?, status = 'live', started_at = ?, ended_at = NULL, peak_viewers = 0
       WHERE id = ?
     `).run(title, JSON.stringify(platforms), startedAt, session.id);
 
+    let influNetworkPost = null;
+    if (publishToInflu) {
+      const watchUrl = broadcastResults.find((b: any) => b?.watchUrl)?.watchUrl || '';
+      try {
+        influNetworkPost = createInfluNetworkPost({
+          sourcePostId: session.id,
+          userId: req.userId!,
+          title,
+          content: `Difizyon Live an dirèk sou INFLU: ${title}${platforms.length > 0 ? ` (${platforms.map((p) => getPlatformDisplayName(p)).join(', ')})` : ''}`,
+          mediaUrls: [],
+          contentType: 'live',
+          category: 'gaming',
+          externalSourceUrl: watchUrl,
+          appUrl: getAppUrl(req),
+        });
+      } catch (err: any) {
+        if (liveCreditCost > 0) {
+          refundUserCredits({
+            userId: req.userId!,
+            actionKey: 'start_live',
+            creditsAmount: liveCreditCost,
+            note: 'Ranbousman otomatik (Live bloke pa règ sekirite)',
+          });
+        }
+        res.status(err?.code === 'SAFETY_BLOCKED' ? 422 : 403).json({
+          error: err?.message || 'Konteni Live sa a bloke pa règ sekirite Rezo INFLU.',
+          code: err?.code,
+        });
+        return;
+      }
+    }
+
     let promotionCampaign = null;
-    if (autoPromote && platforms.length > 0) {
+    if (autoPromote && (platforms.length > 0 || influNetworkPost)) {
       promotionCampaign = executeAutoPromotion(req.userId!, {
         targetType: 'live',
         targetId: session.id,
         title,
         baseContent: `Live now across ${platforms.map((p) => getPlatformDisplayName(p)).join(', ')}`,
         channels: platforms,
-      });
-    }
-
-    let influNetworkPost = null;
-    if (publishToInflu) {
-      const watchUrl = broadcastResults.find((b: any) => b?.watchUrl)?.watchUrl || '';
-      influNetworkPost = createInfluNetworkPost({
-        sourcePostId: session.id,
-        userId: req.userId!,
-        title,
-        content: `Difizyon Live an dirèk sou INFLU: ${title}${platforms.length > 0 ? ` (${platforms.map((p) => getPlatformDisplayName(p)).join(', ')})` : ''}`,
-        mediaUrls: [],
-        contentType: 'live',
-        category: 'gaming',
-        externalSourceUrl: watchUrl,
-        appUrl: getAppUrl(req),
+        influPostId: influNetworkPost?.id || null,
       });
     }
 
@@ -5981,12 +7590,18 @@ async function startServer() {
       promotionCampaign,
       influNetworkPost,
       influMagneticUrl,
+      creditsBalance: updatedCreditsBalance,
     });
   });
 
   app.post('/api/live/stop', requireAuth, (req: AuthedRequest, res) => {
     const session = getOrCreateLiveConfig(req.userId!);
-    const peakViewers = Math.max(session.peakViewers, Number(req.body?.peakViewers) || 128);
+    const realActiveViewers = getLiveActiveViewerCount(session.id);
+    const peakViewers = Math.max(
+      Number(session.peakViewers || 0),
+      realActiveViewers,
+      Number(req.body?.peakViewers || 0)
+    );
     const endedAt = new Date().toISOString();
 
     db.prepare(`
@@ -6008,6 +7623,91 @@ async function startServer() {
         peakViewers: updated.peakViewers,
       },
     });
+  });
+
+  // Real Persisted Multi-Platform Live Chat & Real Active Viewer Tracking
+  app.get('/api/live/chat', requireAuth, async (req: AuthedRequest, res) => {
+    const requestedStreamId = String(req.query.liveStreamId || '').trim();
+    const session = getOrCreateLiveConfig(req.userId!);
+    const targetStreamId = requestedStreamId || session.id;
+    const visitorKey = getOrCreateVisitorKey(req, res, { id: req.userId });
+    const activeViewers =
+      session.status === 'live' ? recordLiveViewerHeartbeat(targetStreamId, visitorKey) : getLiveActiveViewerCount(targetStreamId);
+    const messages = listLiveChatMessages(targetStreamId, 80);
+
+    // Also pull real Facebook Live comments if user has an active live_api Facebook broadcast
+    const fbLiveId = String(req.query.facebookLiveVideoId || '').trim();
+    if (fbLiveId) {
+      try {
+        const fbVideo = getFacebookLiveVideoById(req.userId!, fbLiveId);
+        if (fbVideo && fbVideo.mode === 'live_api') {
+          const { token } = resolveFacebookLiveTarget(req.userId!, fbVideo.targetType);
+          if (token) {
+            const resp = await fetch(
+              `https://graph.facebook.com/v27.0/${encodeURIComponent(fbLiveId)}/comments?limit=25&order=reverse_chronological&access_token=${encodeURIComponent(token)}`
+            );
+            if (resp.ok) {
+              const fbComments = (await resp.json().catch(() => ({}))) as any;
+              if (Array.isArray(fbComments?.data)) {
+                for (const c of fbComments.data.slice(0, 15).reverse()) {
+                  if (!c?.message) continue;
+                  const dt = new Date(c.created_time || Date.now());
+                  messages.push({
+                    id: `fb_${String(c.id)}`,
+                    liveStreamId: targetStreamId,
+                    platform: 'facebook',
+                    author: String(c.from?.name || 'Facebook Viewer'),
+                    message: String(c.message),
+                    timestamp: `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`,
+                    source: 'facebook_graph_api',
+                  });
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    res.json({
+      liveStreamId: targetStreamId,
+      activeViewers,
+      messages,
+    });
+  });
+
+  app.post('/api/live/chat', requireAuth, (req: AuthedRequest, res) => {
+    const userRow = db.prepare('SELECT id, display_name FROM users WHERE id = ?').get(req.userId) as any;
+    const session = getOrCreateLiveConfig(req.userId!);
+    const liveStreamId = String(req.body?.liveStreamId || session.id).trim();
+    const message = String(req.body?.message || '').trim();
+    const platform = String(req.body?.platform || 'host').trim().slice(0, 32);
+    if (!message) {
+      res.status(400).json({ error: 'Mesaj chat la pa ka vid.' });
+      return;
+    }
+    const created = addLiveChatMessage({
+      liveStreamId,
+      userId: req.userId!,
+      platform,
+      author: userRow?.display_name ? `${userRow.display_name} (Host)` : 'Host',
+      message,
+    });
+    res.status(201).json({ message: created });
+  });
+
+  app.post('/api/public/live/:id/heartbeat', (req, res) => {
+    const liveStreamId = String(req.params.id || '').trim();
+    if (!liveStreamId) {
+      res.status(400).json({ error: 'liveStreamId obligatwa.' });
+      return;
+    }
+    const authedUser = getOptionalAuthedUser(req);
+    const visitorKey = getOrCreateVisitorKey(req, res, authedUser);
+    const activeViewers = recordLiveViewerHeartbeat(liveStreamId, visitorKey);
+    res.json({ ok: true, liveStreamId, activeViewers });
   });
 
   // Facebook Graph API v27.0 Video Encoder Settings validation / lookup
@@ -6308,7 +8008,7 @@ async function startServer() {
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
     if (!hasUserFullAccess(userRow)) {
       res.status(403).json({
-        error: 'Facebook Live requires Plan Pro (1,000 Gdes / $1.43 USD) Full Access or VIP.',
+        error: 'Facebook Live requires Plan Pro (2,000 Gdes / $2.86 USD) Full Access or VIP.',
         code: 'PLAN_UPGRADE_REQUIRED',
       });
       return;
@@ -6343,7 +8043,7 @@ async function startServer() {
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
     if (!hasUserFullAccess(userRow)) {
       res.status(403).json({
-        error: 'Facebook Live requires Plan Pro (1,000 Gdes / $1.43 USD) Full Access or VIP.',
+        error: 'Facebook Live requires Plan Pro (2,000 Gdes / $2.86 USD) Full Access or VIP.',
         code: 'PLAN_UPGRADE_REQUIRED',
       });
       return;
@@ -6485,8 +8185,6 @@ async function startServer() {
       }
     }
 
-    const jitterBitrate = 5820000 + Math.floor(Math.random() * 340000);
-    const jitterAudio = 128000 + Math.floor(Math.random() * 1200);
     res.json({
       id: liveVideoId,
       ingest_streams: [
@@ -6497,12 +8195,12 @@ async function startServer() {
           secure_stream_url: existing.secureStreamUrl,
           is_master: true,
           stream_health: {
-            video_bitrate: existing.status === 'VOD' ? 0 : jitterBitrate,
-            video_framerate: existing.status === 'VOD' ? 0 : 30,
+            video_bitrate: 0,
+            video_framerate: 0,
             video_gop_size: 2000,
             video_height: 1080,
             video_width: 1920,
-            audio_bitrate: existing.status === 'VOD' ? 0 : jitterAudio,
+            audio_bitrate: 0,
           },
         },
       ],
@@ -6700,6 +8398,18 @@ async function startServer() {
     res.json({ success: true, id: liveVideoId, deleteEndpoint });
   });
 
+  const userDmSockets = new Map<string, Set<WebSocket>>();
+  const pushInfluDmEvent = (userId: string, payload: Record<string, unknown>) => {
+    const sockets = userDmSockets.get(userId);
+    if (!sockets || sockets.size === 0) return;
+    const raw = JSON.stringify(payload);
+    for (const sock of sockets) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(raw);
+      }
+    }
+  };
+
   // --- INFLU Social Network, Public Audience Retention, Admissions & Monetization API ---
   app.get('/api/influ-network/feed', (req, res) => {
     const authedUser = getOptionalAuthedUser(req);
@@ -6709,6 +8419,7 @@ async function startServer() {
     }
     const data = getInfluNetworkFeedData({
       visitorKey,
+      currentUserId: authedUser?.id || undefined,
       appUrl: getAppUrl(req),
       limit: Number(req.query.limit || 40),
     });
@@ -6722,12 +8433,19 @@ async function startServer() {
     if (String(req.query.track || '') !== '0') {
       recordInfluVisit(visitorKey, postId, String(req.headers.referer || ''));
     }
-    const found = getInfluNetworkPostById(postId, visitorKey, getAppUrl(req));
+    const found = getInfluNetworkPostById(postId, visitorKey, getAppUrl(req), {
+      currentUserId: authedUser?.id || undefined,
+    });
     if (!found) {
       res.status(404).json({ error: 'Piblikasyon INFLU sa a pa jwenn.' });
       return;
     }
-    const feedMeta = getInfluNetworkFeedData({ visitorKey, appUrl: getAppUrl(req), limit: 5 });
+    const feedMeta = getInfluNetworkFeedData({
+      visitorKey,
+      currentUserId: authedUser?.id || undefined,
+      appUrl: getAppUrl(req),
+      limit: 5,
+    });
     res.json({
       ...found,
       featuredAdminPost: feedMeta.featuredAdminPost,
@@ -6736,17 +8454,18 @@ async function startServer() {
     });
   });
 
-  app.post('/api/influ-network/posts', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/influ-network/posts', requireAuth, dmPostLimiter, (req: AuthedRequest, res) => {
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
     if (!userRow) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
     const isAdmin = userRow.role === 'super_admin' || userRow.role === 'admin';
-    if (!isAdmin && !userRow.influ_publish_access) {
+    const onChristmas = isChristmasPlanRow(userRow);
+    if (!isAdmin && !userRow.influ_publish_access && !onChristmas) {
       res.status(403).json({
         error:
-          'Se sèlman Admin nan oswa itilizatè li bay admisyon ki ka pibliye dirèkteman sou rezo INFLU.',
+          'Pataje APK INFLU la pou debloke Plan Nwèl Gratis la, oswa mande Super Admin nan admisyon pou pibliye sou rezo INFLU.',
         code: 'INFLU_ADMISSION_REQUIRED',
       });
       return;
@@ -6821,35 +8540,111 @@ async function startServer() {
 
     const category = normalizeContentCategory(req.body?.category);
     const externalSourceUrl = safeMediaOrLinkUrl(req.body?.externalSourceUrl);
+    const rawPriceHtg = Number(req.body?.priceHtg || 0);
+    const priceHtg =
+      Number.isFinite(rawPriceHtg) && rawPriceHtg > 0
+        ? Math.min(50000, Math.max(25, Math.round(rawPriceHtg)))
+        : 0;
 
     if (!content && mediaUrls.length === 0 && attachments.length === 0) {
       res.status(400).json({ error: 'Ekri tèks oswa ajoute omwen yon fichye/medya anvan ou pibliye sou INFLU.' });
       return;
     }
 
-    const post = createInfluNetworkPost({
-      userId: userRow.id,
-      title,
-      content,
-      mediaUrls,
-      attachments,
-      contentType,
-      category,
-      externalSourceUrl,
-      appUrl: getAppUrl(req),
-    });
+    const autoPromote = Boolean(req.body?.autoPromote);
+    const totalCreditsCost =
+      getActionCreditCostForUser(userRow, 'publishInflu') +
+      (autoPromote ? getActionCreditCostForUser(userRow, 'autoPromote') : 0);
 
-    if (isAdmin) {
-      logAdminAction(
-        userRow.email,
-        'PUBLISH_INFLU_NETWORK',
-        'influ_network_post',
-        post.id,
-        `Published "${post.title || post.content.slice(0, 60)}" (${contentType}) onto INFLU Network & Google SEO Feed`
-      );
+    let updatedCreditsBalance: number | undefined;
+    if (totalCreditsCost > 0) {
+      try {
+        const spendRes = spendUserCredits({
+          userId: userRow.id,
+          actionKey: 'publish_influ',
+          creditsCost: totalCreditsCost,
+          note: `Piblikasyon Rezo INFLU${autoPromote ? ' + Pwomosyon Turbo' : ''}: ${(title || content || 'Pòs').slice(0, 60)}`,
+        });
+        updatedCreditsBalance = spendRes.balanceAfter;
+      } catch (err: any) {
+        res.status(err?.status || 402).json({
+          error: err?.message,
+          code: err?.code,
+          requiredCredits: err?.requiredCredits,
+          balanceCredits: err?.balanceCredits,
+          pricing: err?.pricing,
+        });
+        return;
+      }
     }
 
-    res.status(201).json({ post });
+    try {
+      const post = createInfluNetworkPost({
+        userId: userRow.id,
+        title,
+        content,
+        mediaUrls,
+        attachments,
+        contentType,
+        category,
+        externalSourceUrl,
+        priceHtg,
+        appUrl: getAppUrl(req),
+      });
+
+      let promotionCampaign = null;
+      if (autoPromote) {
+        promotionCampaign = executeAutoPromotion(userRow.id, {
+          targetType: 'post',
+          targetId: post.id,
+          title: post.title || 'Piblikasyon INFLU',
+          baseContent: post.content,
+          channels: ['facebook', 'x', 'linkedin', 'pinterest'],
+          influPostId: post.id,
+        });
+      }
+
+      if (isAdmin) {
+        logAdminAction(
+          userRow.email,
+          'PUBLISH_INFLU_NETWORK',
+          'influ_network_post',
+          post.id,
+          `Published "${post.title || post.content.slice(0, 60)}" (${contentType}) onto INFLU Network & Google SEO Feed`
+        );
+      }
+
+      const refreshedPost =
+        getInfluNetworkPostById(post.id, undefined, getAppUrl(req), {
+          currentUserId: userRow.id,
+          revealRealAuthor: isAdmin,
+        })?.post || post;
+      res.status(201).json({
+        post: refreshedPost,
+        promotionCampaign,
+        creditsBalance: updatedCreditsBalance,
+      });
+    } catch (err: any) {
+      if (totalCreditsCost > 0) {
+        updatedCreditsBalance = refundUserCredits({
+          userId: userRow.id,
+          actionKey: 'publish_influ',
+          creditsAmount: totalCreditsCost,
+          note: 'Ranbousman otomatik (piblikasyon anile)',
+        });
+      }
+      const status =
+        err?.code === 'SAFETY_BLOCKED'
+          ? 422
+          : err?.code === 'SAFETY_RESTRICTED'
+            ? 403
+            : 400;
+      res.status(status).json({
+        error: err?.message || 'Pa kapab pibliye sou Rezo INFLU.',
+        code: err?.code,
+        creditsBalance: updatedCreditsBalance,
+      });
+    }
   });
 
   app.post('/api/influ-network/posts/:id/like', (req, res) => {
@@ -6900,6 +8695,34 @@ async function startServer() {
       res.status(400).json({ error: 'Ekri yon kòmantè anvan ou voye l.' });
       return;
     }
+    if (authedUser?.id) {
+      const restriction = isUserSafetyRestricted(authedUser.id);
+      if (restriction.restricted) {
+        res.status(403).json({
+          error:
+            'Kont ou gen yon restriksyon sekirite tanporè akoz konteni ki vyole règleman kont vyolans, asèlman oswa chantaj.',
+          code: 'SAFETY_RESTRICTED',
+        });
+        return;
+      }
+    }
+    const safety = moderateInfluContent([authorName, commentText]);
+    if (!safety.allowed && safety.category) {
+      if (authedUser?.id) {
+        recordSafetyIncidentAndMaybeRestrict({
+          userId: authedUser.id,
+          surface: 'comment',
+          category: safety.category,
+          matchedTerms: safety.matchedTerms,
+          excerpt: commentText,
+        });
+      }
+      res.status(422).json({
+        error: safety.reasonHt,
+        code: 'SAFETY_BLOCKED',
+      });
+      return;
+    }
     const comment = addInfluComment({
       networkPostId: postId,
       userId: authedUser?.id || null,
@@ -6911,6 +8734,181 @@ async function startServer() {
       return;
     }
     res.status(201).json({ comment });
+  });
+
+  // --- Anonymous Direct Messaging & Abuse Report Routes ---
+  app.get('/api/influ-network/dm/recipients', requireAuth, (req: AuthedRequest, res) => {
+    try {
+      updateUserPeriphery(req.userId!, computeNetworkPeripheryHash(req));
+    } catch {
+      // non-fatal
+    }
+    const recipients = listInfluDmRecipients(req.userId!);
+    res.json({ recipients });
+  });
+
+  app.get('/api/influ-network/dm/threads', requireAuth, (req: AuthedRequest, res) => {
+    const threads = listInfluDmThreadsForUser(req.userId!);
+    res.json({ threads });
+  });
+
+  app.post('/api/influ-network/dm/threads', requireAuth, dmPostLimiter, (req: AuthedRequest, res) => {
+    const postId = String(req.body?.postId || '').trim();
+    const recipientUserId = String(req.body?.recipientUserId || '').trim();
+    if (!postId && !recipientUserId) {
+      res.status(400).json({ error: 'Chwazi yon itilizatè oswa yon piblikasyon pou kòmanse yon mesaj prive.' });
+      return;
+    }
+    try {
+      const thread = recipientUserId
+        ? startOrGetDirectInfluDmThread({
+            senderUserId: req.userId!,
+            recipientUserId,
+          })
+        : startOrGetInfluDmThreadForPost({
+            senderUserId: req.userId!,
+            postId,
+          });
+      res.status(201).json({ thread });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab louvri konvèsasyon prive a.' });
+    }
+  });
+
+  app.get(
+    '/api/influ-network/dm/threads/:threadId/messages',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const threadId = String(req.params.threadId || '').trim();
+      try {
+        const data = getInfluDmThreadMessagesForUser({
+          threadId,
+          userId: req.userId!,
+        });
+        res.json(data);
+      } catch (err: any) {
+        res.status(404).json({ error: err?.message || 'Konvèsasyon prive pa jwenn.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/influ-network/dm/threads/:threadId/messages',
+    requireAuth,
+    dmPostLimiter,
+    (req: AuthedRequest, res) => {
+      const threadId = String(req.params.threadId || '').trim();
+      const body = String(req.body?.body || '').trim();
+      try {
+        const result = sendInfluDmMessage({
+          threadId,
+          senderUserId: req.userId!,
+          body,
+        });
+        pushInfluDmEvent(req.userId!, {
+          type: 'dm:message',
+          thread: result.threadForSender,
+          message: result.messageForSender,
+        });
+        pushInfluDmEvent(result.recipientUserId, {
+          type: 'dm:message',
+          thread: result.threadForRecipient,
+          message: result.messageForRecipient,
+        });
+        res.status(201).json({
+          thread: result.threadForSender,
+          message: result.messageForSender,
+        });
+      } catch (err: any) {
+        const status =
+          err?.code === 'SAFETY_BLOCKED'
+            ? 422
+            : err?.code === 'SAFETY_RESTRICTED'
+              ? 403
+              : 400;
+        res.status(status).json({
+          error: err?.message || 'Pa kapab voye mesaj prive a.',
+          code: err?.code,
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/influ-network/dm/threads/:threadId/block',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const threadId = String(req.params.threadId || '').trim();
+      try {
+        const result = setInfluDmThreadBlock({
+          threadId,
+          blockerUserId: req.userId!,
+          blocked: true,
+        });
+        pushInfluDmEvent(result.peerUserId, { type: 'dm:thread_updated', threadId });
+        res.json({ ok: true, thread: result.thread });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab bloke itilizatè a.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/influ-network/dm/threads/:threadId/unblock',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const threadId = String(req.params.threadId || '').trim();
+      try {
+        const result = setInfluDmThreadBlock({
+          threadId,
+          blockerUserId: req.userId!,
+          blocked: false,
+        });
+        pushInfluDmEvent(result.peerUserId, { type: 'dm:thread_updated', threadId });
+        res.json({ ok: true, thread: result.thread });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab debloke itilizatè a.' });
+      }
+    }
+  );
+
+  app.post('/api/influ-network/report', requireAuth, dmPostLimiter, (req: AuthedRequest, res) => {
+    const rawTargetType = String(req.body?.targetType || '').trim();
+    const targetType =
+      rawTargetType === 'post' ||
+      rawTargetType === 'comment' ||
+      rawTargetType === 'dm_thread' ||
+      rawTargetType === 'dm_message'
+        ? rawTargetType
+        : null;
+    const rawReason = String(req.body?.reason || '').trim();
+    const reason: InfluSafetyCategory | null =
+      rawReason === 'violence' ||
+      rawReason === 'harassment' ||
+      rawReason === 'blackmail' ||
+      rawReason === 'bad_content'
+        ? rawReason
+        : null;
+    const targetId = String(req.body?.targetId || '').trim();
+    if (!targetType || !reason || !targetId) {
+      res.status(400).json({
+        error: 'Chwazi sa ou vle siyale a ak rezon sekirite a (vyolans, asèlman, chantaj, oswa move konteni).',
+      });
+      return;
+    }
+
+    try {
+      const report = createInfluAbuseReport({
+        reporterUserId: req.userId!,
+        targetType,
+        targetId,
+        reason,
+        details: typeof req.body?.details === 'string' ? req.body.details : '',
+      });
+      res.status(201).json({ ok: true, report });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab anrejistre siyalman an.' });
+    }
   });
 
   app.post('/api/influ-network/follow', (req, res) => {
@@ -6964,17 +8962,7 @@ async function startServer() {
     res.json({ ok: true, user: mapUserRow(updated) });
   });
 
-  app.get('/api/influ-network/monetization', requireAuth, (req: AuthedRequest, res) => {
-    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
-    if (!userRow) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    const isAdmin = userRow.role === 'super_admin' || userRow.role === 'admin';
-    if (!isAdmin) {
-      res.status(403).json({ error: 'Se sèlman Admin nan ki gen aksè ak monetizasyon.' });
-      return;
-    }
+  app.get('/api/influ-network/monetization', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
     const fullSummary = getInfluMonetizationSummary(getAppUrl(req));
     res.json({ summary: fullSummary, scope: 'all' });
   });
@@ -7046,6 +9034,7 @@ async function startServer() {
     requireSuperAdmin,
     (req: AuthedRequest, res) => {
       const rates = setInfluMonetizationRates({
+        perPostHtg: req.body?.perPostHtg,
         perViewHtg: req.body?.perViewHtg,
         perLikeHtg: req.body?.perLikeHtg,
         perShareHtg: req.body?.perShareHtg,
@@ -7057,13 +9046,919 @@ async function startServer() {
         'UPDATE_INFLU_MONETIZATION_RATES',
         'config',
         'influ_monetization',
-        `Updated rates: view=${rates.perViewHtg} HTG, like=${rates.perLikeHtg} HTG, share=${rates.perShareHtg} HTG, sub=${rates.perSubscribeHtg} HTG`
+        `Updated rates: post=${rates.perPostHtg} HTG, view=${rates.perViewHtg} HTG, like=${rates.perLikeHtg} HTG, share=${rates.perShareHtg} HTG, sub=${rates.perSubscribeHtg} HTG`
       );
       res.json({
         ok: true,
         rates,
         summary: getInfluMonetizationSummary(getAppUrl(req)),
       });
+    }
+  );
+
+  // --- Super Admin Kryptinflu Wallet Routes (1 Kryptinflu = 50 HTG) ---
+  app.get('/api/admin/kryptinflu-wallet', requireAuth, requireSuperAdmin, (_req, res) => {
+    res.json({ wallet: getKryptinfluWalletSummary() });
+  });
+
+  app.post('/api/admin/kryptinflu-wallet/claim', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const rawAmount = req.body?.amountHtg;
+    const requestedHtg =
+      rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== ''
+        ? Number(rawAmount)
+        : undefined;
+    if (requestedHtg !== undefined && (!Number.isFinite(requestedHtg) || requestedHtg <= 0)) {
+      res.status(400).json({ error: 'Montan HTG pou ankese a dwe yon chif pozitif.' });
+      return;
+    }
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+
+    try {
+      const result = claimEarningsIntoKryptinfluWallet(requestedHtg, note);
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'CLAIM_KRYPTINFLU_WALLET',
+        'kryptinflu_wallet',
+        result.entry.id,
+        `Ankese ${result.entry.amountHtg} HTG -> ${result.entry.amountKri} KRI`
+      );
+      res.status(201).json({ ok: true, entry: result.entry, wallet: result.wallet });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab ankese nan bous Kryptinflu la.' });
+    }
+  });
+
+  app.post('/api/admin/kryptinflu-wallet/withdraw', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const amountKri = Number(req.body?.amountKri);
+    const methodRaw = String(req.body?.payoutMethod || 'DirectVault').trim();
+    const payoutMethod =
+      methodRaw === 'Tranzak' ||
+      methodRaw === 'MonCash' ||
+      methodRaw === 'NatCash' ||
+      methodRaw === 'DirectVault'
+        ? methodRaw
+        : null;
+
+    if (!payoutMethod) {
+      res.status(400).json({ error: 'Chwazi yon metòd retrè ki valab (DirectVault, Tranzak, MonCash, oswa NatCash).' });
+      return;
+    }
+    if (!Number.isFinite(amountKri) || amountKri <= 0) {
+      res.status(400).json({ error: 'Antre yon kantite Kryptinflu ki valab.' });
+      return;
+    }
+
+    try {
+      const result = withdrawFromKryptinfluWallet({
+        amountKri,
+        payoutMethod,
+        payoutAccount: typeof req.body?.payoutAccount === 'string' ? req.body.payoutAccount : '',
+        note: typeof req.body?.note === 'string' ? req.body.note : '',
+      });
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'WITHDRAW_KRYPTINFLU_WALLET',
+        'kryptinflu_wallet',
+        result.entry.id,
+        `Retrè ${result.entry.amountKri} KRI (${result.entry.amountHtg} HTG) via ${payoutMethod}`
+      );
+      res.status(201).json({ ok: true, entry: result.entry, wallet: result.wallet });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab trete retrè Kryptinflu a.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/kryptinflu-wallet/withdrawals/:id/resolve',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const entryId = String(req.params.id || '').trim();
+      const action = req.body?.action === 'cancel' ? 'cancel' : 'settle';
+      try {
+        const result = resolveKryptinfluWithdrawalEntry({ entryId, action });
+        logAdminAction(
+          req.userEmail || SUPER_ADMIN_EMAIL,
+          action === 'cancel' ? 'CANCEL_KRYPTINFLU_WITHDRAWAL' : 'SETTLE_KRYPTINFLU_WITHDRAWAL',
+          'kryptinflu_wallet',
+          entryId,
+          `${action === 'cancel' ? 'Anile & ranbouse' : 'Konfime'} retrè ${result.entry.amountKri} KRI (${result.entry.amountHtg} HTG)`
+        );
+        res.json({ ok: true, entry: result.entry, wallet: result.wallet });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab mete estati retrè Kryptinflu a ajou.' });
+      }
+    }
+  );
+
+  // --- Real Content Monetization (Tips, Paid Content Unlocks, Post Boosts) & Creator Payouts ---
+  app.get('/api/payments/public-config', (_req, res) => {
+    res.json({ paymentConfig: getPaymentConfig() });
+  });
+
+  app.post('/api/influ-network/posts/:id/checkout', async (req, res) => {
+    const authedUser = getOptionalAuthedUser(req);
+    const visitorKey = getOrCreateVisitorKey(req, res, authedUser);
+    const postId = String(req.params.id || '').trim();
+    const postRow = db
+      .prepare("SELECT * FROM influ_network_posts WHERE id = ? AND status = 'published' LIMIT 1")
+      .get(postId) as any;
+    if (!postRow) {
+      res.status(404).json({ error: 'Piblikasyon INFLU sa a pa jwenn.' });
+      return;
+    }
+
+    const actionRaw = String(req.body?.action || 'tip').trim();
+    const txType = actionRaw === 'unlock' ? 'unlock' : actionRaw === 'boost' ? 'boost' : 'tip';
+    const methodRaw = String(req.body?.paymentMethod || 'Tranzak').trim();
+    const paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash' =
+      methodRaw === 'MonCash' ? 'MonCash' : methodRaw === 'NatCash' ? 'NatCash' : 'Tranzak';
+
+    // Never trust client-supplied price for paid unlock; always read authoritative price from DB
+    let chargeHtg = 0;
+    if (txType === 'unlock') {
+      chargeHtg = Number(postRow.price_htg || 0);
+      if (chargeHtg < 25) {
+        res.status(400).json({ error: 'Piblikasyon sa a deja gratis.' });
+        return;
+      }
+    } else {
+      chargeHtg = Number(req.body?.amountHtg || 0);
+      if (!Number.isFinite(chargeHtg) || chargeHtg < 25 || chargeHtg > 500000) {
+        res.status(400).json({ error: 'Montan an dwe ant 25 HTG ak 500,000 HTG.' });
+        return;
+      }
+      chargeHtg = Number(chargeHtg.toFixed(2));
+    }
+
+    const cfg = getPaymentConfig();
+    const buyerName = String(
+      authedUser?.display_name || req.body?.buyerName || 'Sipòtè INFLU'
+    )
+      .trim()
+      .slice(0, 80);
+    const payerPhone = String(req.body?.payerPhone || '').trim().slice(0, 32);
+    const referenceCode = String(req.body?.referenceCode || '').trim().slice(0, 80);
+    const note = String(req.body?.note || '').trim().slice(0, 200);
+    const appUrl = getAppUrl(req);
+    const orderId = `CNT${Date.now()}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    // Mode 1: Tranzak API Checkout (Card, MonCash, NatCash)
+    if (paymentMethod === 'Tranzak' && cfg.tranzakApiConfigured && !req.body?.manualTransfer) {
+      try {
+        const rates = getInfluMonetizationRates();
+        const currencyCode = cfg.tranzakCurrency;
+        const chargeAmount =
+          currencyCode === 'USD'
+            ? Math.max(0.5, Number((chargeHtg / Math.max(1, rates.htgPerUsd)).toFixed(2)))
+            : chargeHtg;
+        const created = await createTranzakPaymentRequest({
+          mode: cfg.tranzakMode,
+          amount: chargeAmount,
+          currencyCode,
+          description: `INFLU ${txType === 'unlock' ? 'Deblokaj Konteni' : txType === 'boost' ? 'Boost Piblikasyon' : 'Tip Kreyatè'}`,
+          mchTransactionRef: orderId,
+          returnUrl: `${appUrl}/api/payments/tranzak/return?orderId=${encodeURIComponent(orderId)}`,
+          cancelUrl: `${appUrl}/api/payments/tranzak/cancel`,
+          callbackUrl: `${appUrl}/api/payments/tranzak/webhook`,
+        });
+
+        const txRecord = createContentMonetizationTransaction({
+          postId,
+          txType,
+          grossAmountHtg: chargeHtg,
+          buyerUserId: authedUser?.id || null,
+          buyerVisitorKey: visitorKey,
+          buyerName,
+          paymentMethod: 'Tranzak',
+          provider: 'tranzak_api',
+          referenceCode: orderId,
+          payerPhone,
+          orderId,
+          transactionId: created.requestId,
+          note,
+        });
+
+        res.status(201).json({
+          mode: 'redirect',
+          provider: 'tranzak_api',
+          orderId,
+          requestId: created.requestId,
+          redirectUrl: created.paymentAuthUrl,
+          transaction: txRecord,
+        });
+        return;
+      } catch (err: any) {
+        res.status(502).json({ error: err?.message || 'Pa kapab kreye peman Tranzak la.' });
+        return;
+      }
+    }
+
+    // Mode 2: MonCash Business API Checkout
+    if (paymentMethod === 'MonCash' && cfg.moncashApiConfigured && !req.body?.manualTransfer) {
+      try {
+        const token = await getMonCashAccessToken(cfg.moncashMode);
+        const { apiBase, redirectBase } = getMonCashEndpoints(cfg.moncashMode);
+        const resp = await fetch(`${apiBase}/v1/CreatePayment`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            amount: chargeHtg,
+            orderId,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as any;
+        const payToken = data?.payment_token?.token;
+        if (!resp.ok || !payToken) {
+          throw new Error(data?.message || data?.error || 'MonCash CreatePayment failed.');
+        }
+
+        const txRecord = createContentMonetizationTransaction({
+          postId,
+          txType,
+          grossAmountHtg: chargeHtg,
+          buyerUserId: authedUser?.id || null,
+          buyerVisitorKey: visitorKey,
+          buyerName,
+          paymentMethod: 'MonCash',
+          provider: 'moncash_api',
+          referenceCode: orderId,
+          payerPhone,
+          orderId,
+          note,
+        });
+
+        res.status(201).json({
+          mode: 'redirect',
+          provider: 'moncash_api',
+          orderId,
+          redirectUrl: `${redirectBase}?token=${encodeURIComponent(String(payToken))}`,
+          transaction: txRecord,
+        });
+        return;
+      } catch (err: any) {
+        res.status(502).json({ error: err?.message || 'Pa kapab kreye peman MonCash la.' });
+        return;
+      }
+    }
+
+    // Mode 3: Direct MonCash / NatCash SMS Reference Transfer (Manual Admin SMS Verification)
+    if (paymentMethod === 'Tranzak') {
+      res.status(400).json({
+        error:
+          'Kle Tranzak API (TRANZAK_APP_ID / TRANZAK_APP_KEY) poko konfigire sou sèvè a. Chwazi MonCash oswa NatCash Dirèk, oswa ajoute kle Tranzak yo nan Secrets.',
+      });
+      return;
+    }
+
+    if (paymentMethod === 'MonCash' && !cfg.moncashNumber) {
+      res.status(400).json({
+        error: 'Admin lan poko antre nimewo MonCash resepsyon li nan Paramèt Peman yo.',
+      });
+      return;
+    }
+    if (paymentMethod === 'NatCash' && !cfg.natcashNumber) {
+      res.status(400).json({
+        error: 'Admin lan poko antre nimewo NatCash resepsyon li nan Paramèt Peman yo.',
+      });
+      return;
+    }
+    if (referenceCode.length < 4) {
+      res.status(400).json({
+        error: `Antre kòd referans tranzaksyon SMS ${paymentMethod} la (omwen 4 karaktè) apre ou fin voye ${chargeHtg.toLocaleString()} HTG.`,
+      });
+      return;
+    }
+
+    try {
+      const txRecord = createContentMonetizationTransaction({
+        postId,
+        txType,
+        grossAmountHtg: chargeHtg,
+        buyerUserId: authedUser?.id || null,
+        buyerVisitorKey: visitorKey,
+        buyerName,
+        paymentMethod,
+        provider: 'manual',
+        referenceCode,
+        payerPhone,
+        orderId,
+        note,
+      });
+
+      createNotification({
+        title: `Nouvo Peman Konteni Annatant: ${chargeHtg.toLocaleString()} HTG (${paymentMethod})`,
+        message: `${buyerName} soumèt referans ${referenceCode} pou ${txType === 'unlock' ? 'debloke konteni' : txType === 'boost' ? 'boost piblikasyon' : 'sipòte kreyatè'} sou "${postRow.title || postRow.id}". Verifye SMS la nan Pòtay Super Admin → Monetizasyon.`,
+        severity: 'info',
+        targetAudience: 'user',
+        targetEmail: SUPER_ADMIN_EMAIL,
+        createdBy: buyerName,
+      });
+
+      res.status(201).json({
+        mode: 'manual_pending',
+        provider: 'manual',
+        transaction: txRecord,
+        message: `Referans ${referenceCode} anrejistre! Yon fwa Admin verifye SMS ${paymentMethod} la, l ap konfime otomatikman.`,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab anrejistre peman an.' });
+    }
+  });
+
+  app.post('/api/influ-network/posts/:id/verify-payment', async (req, res) => {
+    const postId = String(req.params.id || '').trim();
+    const txId = String(req.body?.txId || '').trim();
+    const orderId = String(req.body?.orderId || '').trim();
+    const requestId = String(req.body?.requestId || '').trim();
+    const cfg = getPaymentConfig();
+
+    const row = (
+      txId
+        ? db.prepare('SELECT * FROM content_transactions WHERE id = ? AND post_id = ? LIMIT 1').get(txId, postId)
+        : orderId
+          ? db.prepare('SELECT * FROM content_transactions WHERE order_id = ? AND post_id = ? LIMIT 1').get(orderId, postId)
+          : null
+    ) as any;
+
+    if (!row) {
+      res.status(404).json({ error: 'Tranzaksyon peman pa jwenn pou piblikasyon sa a.' });
+      return;
+    }
+    if (row.status === 'completed') {
+      res.json({ ok: true, transaction: row });
+      return;
+    }
+
+    try {
+      if (row.provider === 'tranzak_api' && cfg.tranzakApiConfigured) {
+        const reqId = requestId || String(row.transaction_id || '').trim();
+        if (!reqId) {
+          res.status(400).json({ error: 'Manke requestId Tranzak pou verifye.' });
+          return;
+        }
+        const result = await retrieveTranzakPaymentDetails({ mode: cfg.tranzakMode, requestId: reqId });
+        const expectedHtg = Number(row.gross_amount_htg || 0);
+        const rates = getInfluMonetizationRates();
+        const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+        const amountOk =
+          result.currencyCode === 'USD'
+            ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+            : result.amount >= expectedHtg;
+        if (!result.verified || !amountOk) {
+          res.status(402).json({ error: `Peman Tranzak la poko konfime (${result.status || 'PENDING'}).` });
+          return;
+        }
+        const completed = completeContentMonetizationTransaction(row.id, {
+          transactionId: result.requestId,
+          payerPhone: result.payer,
+          referenceCode: result.mchTransactionRef || result.requestId || row.reference_code,
+        });
+        res.json({ ok: true, transaction: completed });
+        return;
+      }
+
+      if (row.provider === 'moncash_api' && cfg.moncashApiConfigured) {
+        const result = await retrieveMonCashTransaction({
+          mode: cfg.moncashMode,
+          transactionId: String(req.body?.transactionId || row.transaction_id || '').trim() || undefined,
+          orderId: String(row.order_id || '').trim() || undefined,
+        });
+        if (!result.verified || result.amount < Number(row.gross_amount_htg || 0)) {
+          res.status(402).json({ error: `Peman MonCash la poko konfime (${result.message || 'pending'}).` });
+          return;
+        }
+        const completed = completeContentMonetizationTransaction(row.id, {
+          transactionId: result.transactionId,
+          payerPhone: result.payer,
+          referenceCode: result.transactionId || row.reference_code,
+        });
+        res.json({ ok: true, transaction: completed });
+        return;
+      }
+
+      res.status(402).json({
+        error: 'Peman sa a ap tann konfimasyon Admin apre verifikasyon SMS MonCash/NatCash la.',
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Pa kapab verifye peman an.' });
+    }
+  });
+
+  app.get('/api/creator/wallet', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ wallet: getCreatorWalletSummary(req.userId!) });
+  });
+
+  app.put('/api/creator/wallet/payout-account', requireAuth, (req: AuthedRequest, res) => {
+    const methodRaw = String(req.body?.payoutMethod || 'MonCash').trim();
+    const payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak' =
+      methodRaw === 'NatCash' ? 'NatCash' : methodRaw === 'Tranzak' ? 'Tranzak' : 'MonCash';
+    const payoutAccount = String(req.body?.payoutAccount || '').trim();
+    try {
+      const wallet = updateCreatorPayoutAccount({
+        userId: req.userId!,
+        payoutMethod,
+        payoutAccount,
+      });
+      res.json({ ok: true, wallet });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab sove kont retrè a.' });
+    }
+  });
+
+  app.post('/api/creator/wallet/withdraw', requireAuth, (req: AuthedRequest, res) => {
+    const amountHtg = Number(req.body?.amountHtg || 0);
+    const methodRaw = String(req.body?.payoutMethod || 'MonCash').trim();
+    const payoutMethod: 'MonCash' | 'NatCash' | 'Tranzak' =
+      methodRaw === 'NatCash' ? 'NatCash' : methodRaw === 'Tranzak' ? 'Tranzak' : 'MonCash';
+    const payoutAccount =
+      typeof req.body?.payoutAccount === 'string' ? req.body.payoutAccount : undefined;
+    try {
+      const result = requestCreatorWithdrawal({
+        userId: req.userId!,
+        amountHtg,
+        payoutMethod,
+        payoutAccount,
+      });
+      res.status(201).json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab voye demand retrè a.' });
+    }
+  });
+
+  // --- Credit Wallet Top-Up & Super Admin Action Pricing Routes ---
+  app.get('/api/credits/pricing', (req, res) => {
+    const pricing = getCreditPricingConfig();
+    const authed = getOptionalAuthedUser(req);
+    if (!authed) {
+      res.json({ pricing });
+      return;
+    }
+    const wallet = getCreatorWalletSummary(authed.id);
+    res.json({
+      pricing,
+      creditsBalance: wallet.creditsBalance,
+      totalCreditsPurchased: wallet.totalCreditsPurchased,
+      totalCreditsSpent: wallet.totalCreditsSpent,
+      isExemptSuperAdmin: wallet.isExemptSuperAdmin,
+      creditTransactions: wallet.creditTransactions,
+    });
+  });
+
+  app.post('/api/credits/checkout', requireAuth, dmPostLimiter, async (req: AuthedRequest, res) => {
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(req.userId) as any;
+    if (!userRow) {
+      res.status(404).json({ error: 'Kont itilizatè pa jwenn.' });
+      return;
+    }
+
+    const packsCount = Math.max(1, Math.min(200, Math.round(Number(req.body?.packsCount || 1))));
+    const pricing = getCreditPricingConfig();
+    const chargeHtg = Number((packsCount * pricing.packPriceHtg).toFixed(2));
+    const creditsToAdd = Number((packsCount * pricing.packCredits).toFixed(2));
+    const methodRaw = String(req.body?.paymentMethod || 'Tranzak').trim();
+    const paymentMethod: 'Tranzak' | 'MonCash' | 'NatCash' =
+      methodRaw === 'MonCash' ? 'MonCash' : methodRaw === 'NatCash' ? 'NatCash' : 'Tranzak';
+    const payerPhone = String(req.body?.payerPhone || '').trim().slice(0, 32);
+    const referenceCode = String(req.body?.referenceCode || '').trim().slice(0, 80);
+    const cfg = getPaymentConfig();
+    const appUrl = getAppUrl(req);
+    const orderId = `CRD${Date.now()}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    // Mode 1: Tranzak API Checkout
+    if (paymentMethod === 'Tranzak' && cfg.tranzakApiConfigured && !req.body?.manualTransfer) {
+      try {
+        const rates = getInfluMonetizationRates();
+        const currencyCode = cfg.tranzakCurrency;
+        const chargeAmount =
+          currencyCode === 'USD'
+            ? Math.max(0.5, Number((chargeHtg / Math.max(1, rates.htgPerUsd)).toFixed(2)))
+            : chargeHtg;
+        const created = await createTranzakPaymentRequest({
+          mode: cfg.tranzakMode,
+          amount: chargeAmount,
+          currencyCode,
+          description: `INFLU Wallet: ${creditsToAdd} Kredi (${packsCount} Pak)`,
+          mchTransactionRef: orderId,
+          returnUrl: `${appUrl}/api/payments/tranzak/return?orderId=${encodeURIComponent(orderId)}`,
+          cancelUrl: `${appUrl}/api/payments/tranzak/cancel`,
+          callbackUrl: `${appUrl}/api/payments/tranzak/webhook`,
+        });
+
+        const txRecord = createCreditPurchaseTransaction({
+          userId: userRow.id,
+          packsCount,
+          paymentMethod: 'Tranzak',
+          provider: 'tranzak_api',
+          referenceCode: orderId,
+          payerPhone,
+          orderId,
+          transactionId: created.requestId,
+          note: `${packsCount} Pak = ${creditsToAdd} Kredi (${chargeHtg} HTG)`,
+        });
+
+        res.status(201).json({
+          ok: true,
+          mode: 'redirect',
+          provider: 'tranzak_api',
+          orderId,
+          requestId: created.requestId,
+          redirectUrl: created.paymentAuthUrl,
+          transaction: txRecord,
+        });
+        return;
+      } catch (err: any) {
+        res.status(502).json({ error: err?.message || 'Pa kapab kreye peman Tranzak pou kredi yo.' });
+        return;
+      }
+    }
+
+    // Mode 2: MonCash Business API Checkout
+    if (paymentMethod === 'MonCash' && cfg.moncashApiConfigured && !req.body?.manualTransfer) {
+      try {
+        const token = await getMonCashAccessToken(cfg.moncashMode);
+        const { apiBase, redirectBase } = getMonCashEndpoints(cfg.moncashMode);
+        const resp = await fetch(`${apiBase}/v1/CreatePayment`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ amount: chargeHtg, orderId }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as any;
+        const payToken = data?.payment_token?.token;
+        if (!resp.ok || !payToken) {
+          throw new Error(data?.message || data?.error || 'MonCash CreatePayment failed.');
+        }
+
+        const txRecord = createCreditPurchaseTransaction({
+          userId: userRow.id,
+          packsCount,
+          paymentMethod: 'MonCash',
+          provider: 'moncash_api',
+          referenceCode: orderId,
+          payerPhone,
+          orderId,
+          note: `${packsCount} Pak = ${creditsToAdd} Kredi (${chargeHtg} HTG)`,
+        });
+
+        res.status(201).json({
+          ok: true,
+          mode: 'redirect',
+          provider: 'moncash_api',
+          orderId,
+          redirectUrl: `${redirectBase}?token=${encodeURIComponent(String(payToken))}`,
+          transaction: txRecord,
+        });
+        return;
+      } catch (err: any) {
+        res.status(502).json({ error: err?.message || 'Pa kapab kreye peman MonCash pou kredi yo.' });
+        return;
+      }
+    }
+
+    // Mode 3: Manual SMS MonCash / NatCash Transfer
+    if (paymentMethod === 'Tranzak') {
+      res.status(400).json({
+        error:
+          'Kle Tranzak API poko konfigire. Chwazi MonCash oswa NatCash Dirèk pou voye referans SMS la.',
+      });
+      return;
+    }
+    if (paymentMethod === 'MonCash' && !cfg.moncashNumber) {
+      res.status(400).json({
+        error: 'Admin lan poko antre nimewo MonCash resepsyon li nan Paramèt Peman yo.',
+      });
+      return;
+    }
+    if (paymentMethod === 'NatCash' && !cfg.natcashNumber) {
+      res.status(400).json({
+        error: 'Admin lan poko antre nimewo NatCash resepsyon li nan Paramèt Peman yo.',
+      });
+      return;
+    }
+    if (referenceCode.length < 4) {
+      res.status(400).json({
+        error: `Antre kòd referans tranzaksyon SMS ${paymentMethod} la (omwen 4 karaktè) apre ou fin voye ${chargeHtg.toLocaleString()} HTG.`,
+      });
+      return;
+    }
+
+    try {
+      const txRecord = createCreditPurchaseTransaction({
+        userId: userRow.id,
+        packsCount,
+        paymentMethod,
+        provider: 'manual',
+        referenceCode,
+        payerPhone,
+        orderId,
+        note: `${packsCount} Pak = ${creditsToAdd} Kredi (${chargeHtg} HTG)`,
+      });
+
+      createNotification({
+        title: `Rechaj Kredi Annatant: +${creditsToAdd} Kredi (${chargeHtg.toLocaleString()} HTG)`,
+        message: `${userRow.display_name || userRow.email} (${userRow.role}) voye referans SMS ${paymentMethod} (${referenceCode}) pou ${creditsToAdd} kredi. Apwouve nan Super Admin.`,
+        severity: 'info',
+        targetAudience: 'user',
+        targetEmail: SUPER_ADMIN_EMAIL,
+        createdBy: userRow.email,
+      });
+
+      res.status(201).json({
+        ok: true,
+        mode: 'manual_pending',
+        provider: 'manual',
+        transaction: txRecord,
+        message: `Referans ${referenceCode} anrejistre! Kredi yo ap ajoute otomatikman kou Super Admin verifye SMS ${paymentMethod} la.`,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab anrejistre demand kredi a.' });
+    }
+  });
+
+  app.post('/api/credits/verify-payment', requireAuth, async (req: AuthedRequest, res) => {
+    const txId = String(req.body?.txId || '').trim();
+    const orderId = String(req.body?.orderId || '').trim();
+    const requestId = String(req.body?.requestId || '').trim();
+    const cfg = getPaymentConfig();
+
+    const row = (
+      txId
+        ? db.prepare('SELECT * FROM credit_transactions WHERE id = ? AND user_id = ? LIMIT 1').get(txId, req.userId)
+        : orderId
+          ? db.prepare('SELECT * FROM credit_transactions WHERE order_id = ? AND user_id = ? LIMIT 1').get(orderId, req.userId)
+          : requestId
+            ? db.prepare('SELECT * FROM credit_transactions WHERE transaction_id = ? AND user_id = ? LIMIT 1').get(requestId, req.userId)
+            : null
+    ) as any;
+
+    if (!row) {
+      res.status(404).json({ error: 'Tranzaksyon kredi pa jwenn.' });
+      return;
+    }
+    if (row.status === 'completed') {
+      res.json({ ok: true, wallet: getCreatorWalletSummary(req.userId!) });
+      return;
+    }
+
+    try {
+      if (row.provider === 'tranzak_api' && cfg.tranzakApiConfigured) {
+        const reqId = requestId || String(row.transaction_id || '').trim();
+        if (!reqId) {
+          res.status(400).json({ error: 'Manke requestId Tranzak pou verifye.' });
+          return;
+        }
+        const result = await retrieveTranzakPaymentDetails({ mode: cfg.tranzakMode, requestId: reqId });
+        const expectedHtg = Number(row.amount_htg || 0);
+        const rates = getInfluMonetizationRates();
+        const expectedUsd = Number((expectedHtg / Math.max(1, rates.htgPerUsd)).toFixed(2));
+        const amountOk =
+          result.currencyCode === 'USD'
+            ? result.amount >= Math.max(0.1, expectedUsd - 0.05)
+            : result.amount >= expectedHtg;
+        if (!result.verified || !amountOk) {
+          res.status(402).json({ error: `Peman Tranzak la poko konfime (${result.status || 'PENDING'}).` });
+          return;
+        }
+        const completed = completeCreditPurchaseTransaction(row.id, {
+          transactionId: result.requestId,
+          payerPhone: result.payer,
+          referenceCode: result.mchTransactionRef || result.requestId || row.reference_code,
+        });
+        res.json({ ok: true, transaction: completed, wallet: getCreatorWalletSummary(req.userId!) });
+        return;
+      }
+
+      if (row.provider === 'moncash_api' && cfg.moncashApiConfigured) {
+        const result = await retrieveMonCashTransaction({
+          mode: cfg.moncashMode,
+          transactionId: String(req.body?.transactionId || row.transaction_id || '').trim() || undefined,
+          orderId: String(row.order_id || '').trim() || undefined,
+        });
+        if (!result.verified || result.amount < Number(row.amount_htg || 0)) {
+          res.status(402).json({ error: `Peman MonCash la poko konfime (${result.message || 'pending'}).` });
+          return;
+        }
+        const completed = completeCreditPurchaseTransaction(row.id, {
+          transactionId: result.transactionId,
+          payerPhone: result.payer,
+          referenceCode: result.transactionId || row.reference_code,
+        });
+        res.json({ ok: true, transaction: completed, wallet: getCreatorWalletSummary(req.userId!) });
+        return;
+      }
+
+      res.status(402).json({
+        error: 'Rechaj kredi sa a ap tann apwobasyon Super Admin apre verifikasyon SMS la.',
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Pa kapab verifye peman kredi a.' });
+    }
+  });
+
+  app.put('/api/admin/credits-pricing', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const pricing = setCreditPricingConfig(req.body || {});
+    logAdminAction(
+      req.userEmail || SUPER_ADMIN_EMAIL,
+      'UPDATE_CREDIT_PRICING',
+      'credit_pricing',
+      'global',
+      `${pricing.packPriceHtg} HTG = ${pricing.packCredits} kredi · Post=${pricing.creatorCosts.publishPost} / Admin=${pricing.otherAdminCosts.publishPost}`
+    );
+    res.json({ ok: true, pricing });
+  });
+
+  app.post('/api/admin/users/:userId/credits', requireAuth, requireSuperAdmin, (req: AuthedRequest, res) => {
+    const targetUserId = String(req.params.userId || '').trim();
+    const modeRaw = String(req.body?.mode || 'add');
+    const mode: 'add' | 'deduct' | 'set' =
+      modeRaw === 'deduct' ? 'deduct' : modeRaw === 'set' ? 'set' : 'add';
+    const creditsAmount = Number(req.body?.creditsAmount || 0);
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+
+    try {
+      const result = adminAdjustUserCredits({
+        targetUserId,
+        mode,
+        creditsAmount,
+        note,
+        adminEmail: req.userEmail || SUPER_ADMIN_EMAIL,
+      });
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'ADMIN_ADJUST_USER_CREDITS',
+        'user',
+        targetUserId,
+        `${mode} ${creditsAmount} kredi -> balans ${result.balanceAfter}`
+      );
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pa kapab ajiste kredi itilizatè a.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/credit-transactions/:id/review',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const txId = String(req.params.id || '').trim();
+      const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+      try {
+        const transaction = reviewCreditPurchaseTransaction(txId, action);
+        logAdminAction(
+          req.userEmail || SUPER_ADMIN_EMAIL,
+          action === 'approve' ? 'APPROVE_CREDIT_TOPUP' : 'REJECT_CREDIT_TOPUP',
+          'credit_transaction',
+          txId,
+          `${action} ${transaction.creditsDelta} kredi (${transaction.amountHtg} HTG)`
+        );
+        res.json({ ok: true, transaction });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab revize tranzaksyon kredi a.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/content-transactions/:id/review',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const txId = String(req.params.id || '').trim();
+      const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+      try {
+        const transaction = reviewContentMonetizationTransaction(txId, action);
+        logAdminAction(
+          req.userEmail || SUPER_ADMIN_EMAIL,
+          action === 'approve' ? 'APPROVE_CONTENT_PAYMENT' : 'REJECT_CONTENT_PAYMENT',
+          'content_transaction',
+          txId,
+          `${action} ${transaction.grossAmountHtg} HTG (${transaction.txType} via ${transaction.paymentMethod})`
+        );
+        res.json({ ok: true, transaction });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab revize tranzaksyon an.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/creator-withdrawals/:id/resolve',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const withdrawalId = String(req.params.id || '').trim();
+      const action = req.body?.action === 'reject' ? 'reject' : 'paid';
+      try {
+        const withdrawal = resolveCreatorWithdrawal({
+          withdrawalId,
+          action,
+          payoutReference: typeof req.body?.payoutReference === 'string' ? req.body.payoutReference : '',
+          adminNote: typeof req.body?.adminNote === 'string' ? req.body.adminNote : '',
+        });
+        logAdminAction(
+          req.userEmail || SUPER_ADMIN_EMAIL,
+          action === 'paid' ? 'PAY_CREATOR_WITHDRAWAL' : 'REJECT_CREATOR_WITHDRAWAL',
+          'creator_withdrawal',
+          withdrawalId,
+          `${action} ${withdrawal.amountHtg} HTG via ${withdrawal.payoutMethod} (${withdrawal.payoutAccount})`
+        );
+        res.json({ ok: true, withdrawal });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Pa kapab trete retrè kreyatè a.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/monetization/real-settings',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const rawShare = req.body?.creatorSharePercent;
+      if (rawShare !== undefined) {
+        const num = Number(rawShare);
+        if (!Number.isFinite(num) || num < 50 || num > 95) {
+          res.status(400).json({ error: 'Pousantaj kreyatè a dwe ant 50% ak 95%.' });
+          return;
+        }
+        setAppSetting('monetization_creator_share_pct', String(Math.round(num)));
+      }
+      if (req.body?.adsensePublisherId !== undefined) {
+        const cleanAdsense = String(req.body.adsensePublisherId || '').trim();
+        if (cleanAdsense && !/^ca-pub-\d{10,20}$/.test(cleanAdsense)) {
+          res.status(400).json({
+            error: 'ID Google AdSense la dwe nan fòma ca-pub-XXXXXXXXXXXXXXXX (10 a 20 chif).',
+          });
+          return;
+        }
+        setAppSetting('google_adsense_publisher_id', cleanAdsense);
+      }
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'UPDATE_REAL_MONETIZATION_SETTINGS',
+        'config',
+        'real_monetization',
+        `creatorSharePercent=${getCreatorSharePercent()}%, adsense=${getAdsensePublisherId() || 'none'}`
+      );
+      res.json({
+        ok: true,
+        paymentConfig: getPaymentConfig(),
+        summary: getInfluMonetizationSummary(getAppUrl(req)),
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/influ-network/reports/:id/resolve',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const reportId = String(req.params.id || '').trim();
+      const decision = req.body?.status === 'dismissed' ? 'dismissed' : 'resolved';
+      const report = resolveInfluAbuseReport({
+        reportId,
+        status: decision,
+        adminEmail: req.userEmail || SUPER_ADMIN_EMAIL,
+      });
+      if (!report) {
+        res.status(404).json({ error: 'Siyalman pa jwenn.' });
+        return;
+      }
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'RESOLVE_INFLU_REPORT',
+        'influ_abuse_report',
+        reportId,
+        `Marked safety report ${reportId} as ${decision}`
+      );
+      res.json({ ok: true, report });
+    }
+  );
+
+  app.post(
+    '/api/admin/influ-network/users/:userId/unrestrict',
+    requireAuth,
+    requireSuperAdmin,
+    (req: AuthedRequest, res) => {
+      const userId = String(req.params.userId || '').trim();
+      clearUserSafetyRestriction(userId);
+      logAdminAction(
+        req.userEmail || SUPER_ADMIN_EMAIL,
+        'CLEAR_SAFETY_RESTRICTION',
+        'user',
+        userId,
+        `Cleared 24h safety restriction for user ${userId}`
+      );
+      res.json({ ok: true });
     }
   );
 
@@ -7162,7 +10057,7 @@ async function startServer() {
         }
         if (item.kind === 'video') {
           const dur = formatDurationHtml(item.durationSeconds);
-          return `<div class="att-video-wrap"><video controls preload="metadata" playsinline class="media-video" src="${escapeHtml(item.url)}"></video><div class="att-meta-line"><span>🎬 ${escapeHtml(item.name)}</span>${dur ? `<span>⏱ ${escapeHtml(dur)} / max 02:00:00</span>` : ''}${item.sizeBytes ? `<span>${escapeHtml(formatBytesHtml(item.sizeBytes))}</span>` : ''}</div></div>`;
+          return `<div class="att-video-wrap" style="position:relative;"><video class="media-video influ-reel-video" autoplay muted loop playsinline preload="auto" onclick="this.paused?this.play():this.pause()" src="${escapeHtml(item.url)}"></video><button type="button" onclick="var v=this.previousElementSibling;v.muted=!v.muted;this.textContent=v.muted?'🔇':'🔊';" aria-label="Son videyo" style="position:absolute;top:12px;right:12px;width:36px;height:36px;border-radius:9999px;border:1px solid rgba(255,255,255,0.25);background:rgba(0,0,0,0.65);color:#fff;cursor:pointer;font-size:14px;">🔇</button><div class="att-meta-line"><span>🎬 Reel · ${escapeHtml(item.name)}</span>${dur ? `<span>⏱ ${escapeHtml(dur)} / max 02:00:00</span>` : ''}${item.sizeBytes ? `<span>${escapeHtml(formatBytesHtml(item.sizeBytes))}</span>` : ''}</div></div>`;
         }
         if (item.kind === 'audio') {
           return `<div class="att-card"><div class="att-meta-line"><strong>🎵 ${escapeHtml(item.name)}</strong>${item.sizeBytes ? `<span>${escapeHtml(formatBytesHtml(item.sizeBytes))}</span>` : ''}</div><audio controls style="width:100%;margin-top:8px;" src="${escapeHtml(item.url)}"></audio></div>`;
@@ -7279,8 +10174,59 @@ async function startServer() {
     `;
   }
 
+  function renderPublicAdBannerHtml(placement: 'feed' | 'public_feed'): string {
+    const ads = getAds({ activeOnly: true, placement });
+    if (ads.length === 0) return '';
+    const ad = ads[0];
+    recordAdImpressions([ad.id]);
+    const goUrl = `/ad/go/${encodeURIComponent(ad.id)}`;
+    const img = safeMediaOrLinkUrl(ad.imageUrl) || '/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg';
+    const vid = safeMediaOrLinkUrl(ad.videoUrl);
+    return `
+      <div style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:4px;">
+          <a href="/?openAdRequest=1" style="padding:4px 10px;border-radius:7px;background:#D97706;color:#fff;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap;">Mande Admin Fè Piblisite Pou Ou →</a>
+        </div>
+        <div style="position:relative;height:76px;border-radius:12px;overflow:hidden;border:1px solid rgba(245,158,11,0.4);background:#000;">
+          <a href="${escapeHtml(goUrl)}" target="_blank" rel="noopener noreferrer sponsored" aria-label="Piblisite" style="display:block;width:100%;height:100%;">
+            ${
+              vid
+                ? `<video src="${escapeHtml(vid)}" poster="${escapeHtml(img)}" autoplay muted loop playsinline preload="auto" style="width:100%;height:100%;object-fit:cover;display:block;"></video>`
+                : `<img src="${escapeHtml(img)}" alt="Piblisite INFLU" style="width:100%;height:100%;object-fit:cover;display:block;" />`
+            }
+          </a>
+          ${
+            vid
+              ? `<button type="button" onclick="var a=this.previousElementSibling;var v=a&&a.querySelector('video');if(v){v.muted=!v.muted;this.textContent=v.muted?'🔇':'🔊';}" aria-label="Son piblisite" style="position:absolute;bottom:6px;right:6px;width:26px;height:26px;border-radius:9999px;border:1px solid rgba(255,255,255,0.25);background:rgba(0,0,0,0.72);color:#fff;cursor:pointer;font-size:12px;">🔇</button>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPublicFeedShareButtonsHtml(canonicalUrl: string, title: string, excerpt: string): string {
+    const encUrl = encodeURIComponent(canonicalUrl);
+    const encQuote = encodeURIComponent(`${title ? `${title} — ` : ''}${excerpt.slice(0, 140)}`.trim());
+    const fb = `https://www.facebook.com/sharer/sharer.php?u=${encUrl}&quote=${encQuote}`;
+    const x = `https://twitter.com/intent/tweet?url=${encUrl}&text=${encQuote}`;
+    const li = `https://www.linkedin.com/sharing/share-offsite/?url=${encUrl}`;
+    const wa = `https://wa.me/?text=${encodeURIComponent(`${title || 'Gade piblikasyon sou INFLU'}: ${canonicalUrl}`)}`;
+    return `
+      <div style="margin-top:16px;padding:12px 14px;background:#0B0F17;border:1px solid #1E293B;border-radius:12px;">
+        <div style="font-size:11px;font-weight:700;color:#A5B4FC;margin-bottom:8px;">Pataje sou Fil Aktyalite Piblik (Mòd Nwèl)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <a href="${escapeHtml(fb)}" target="_blank" rel="noopener noreferrer" style="padding:7px 12px;border-radius:8px;background:#1877F2;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">Facebook Fil Aktyalite ↗</a>
+          <a href="${escapeHtml(x)}" target="_blank" rel="noopener noreferrer" style="padding:7px 12px;border-radius:8px;background:#1E293B;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">X (Twitter) ↗</a>
+          <a href="${escapeHtml(li)}" target="_blank" rel="noopener noreferrer" style="padding:7px 12px;border-radius:8px;background:#0A66C2;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">LinkedIn Feed ↗</a>
+          <a href="${escapeHtml(wa)}" target="_blank" rel="noopener noreferrer" style="padding:7px 12px;border-radius:8px;background:#16A34A;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">WhatsApp ↗</a>
+        </div>
+      </div>
+    `;
+  }
+
   app.get('/robots.txt', (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     res
       .status(200)
       .type('text/plain; charset=utf-8')
@@ -7289,11 +10235,13 @@ async function startServer() {
           'User-agent: *',
           'Allow: /',
           'Allow: /feed',
+          'Allow: /apk',
           'Allow: /p/',
           'Allow: /v/',
           'Allow: /purpose',
           'Allow: /privacy',
           'Allow: /privacy-policy',
+          'Allow: /politik-konfidansyalite',
           'Allow: /terms',
           'Allow: /data-deletion',
           'Allow: /rss.xml',
@@ -7307,7 +10255,7 @@ async function startServer() {
   });
 
   app.get(['/manifest.webmanifest', '/site.webmanifest'], (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     res.status(200).type('application/manifest+json; charset=utf-8').json({
       name: 'INFLU — Multisocial Publishing & Live Studio',
       short_name: 'INFLU',
@@ -7338,14 +10286,14 @@ async function startServer() {
   });
 
   app.get(['/.well-known/security.txt', '/security.txt'], (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     const expires = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
     res
       .status(200)
       .type('text/plain; charset=utf-8')
       .send(
         [
-          'Contact: mailto:support@influ.app',
+          'Contact: mailto:support@influ.com',
           `Canonical: ${appUrl}/.well-known/security.txt`,
           `Policy: ${appUrl}/privacy`,
           `Expires: ${expires}`,
@@ -7355,7 +10303,7 @@ async function startServer() {
   });
 
   app.get('/humans.txt', (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     res
       .status(200)
       .type('text/plain; charset=utf-8')
@@ -7364,14 +10312,14 @@ async function startServer() {
           '/* SITE */',
           'Name: INFLU — Multisocial Publishing & Live Studio',
           `URL: ${appUrl}`,
-          'Contact: support@influ.app',
-          'Standards: HTML5, OpenGraph, Schema.org JSON-LD, RSS 2.0, Sitemap XML, OAuth 2.0',
+          'Contact: support@influ.com',
+          'Standards: HTML5, OpenGraph, Schema.org JSON-LD, RSS 2.0, Sitemap XML, OAuth 2.0, HTTPS',
         ].join('\n') + '\n'
       );
   });
 
   app.get(['/rss.xml', '/feed.xml'], (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     const feedData = getInfluNetworkFeedData({ appUrl, limit: 50 });
     const itemsXml = feedData.posts
       .map((p) => {
@@ -7405,7 +10353,7 @@ ${itemsXml}
   });
 
   app.get('/sitemap.xml', (req, res) => {
-    const appUrl = getAppUrl(req);
+    const appUrl = getCanonicalAppUrl(req);
     const feedData = getInfluNetworkFeedData({ appUrl, limit: 100 });
     const publishedPosts = db
       .prepare("SELECT id, published_at, created_at FROM posts WHERE status = 'published' ORDER BY created_at DESC LIMIT 100")
@@ -7413,9 +10361,11 @@ ${itemsXml}
     const urls = [
       { loc: `${appUrl}/`, changefreq: 'daily', priority: '1.0' },
       { loc: `${appUrl}/feed`, changefreq: 'hourly', priority: '0.9' },
+      { loc: `${appUrl}/apk`, changefreq: 'daily', priority: '0.9' },
       { loc: `${appUrl}/rss.xml`, changefreq: 'hourly', priority: '0.7' },
       { loc: `${appUrl}/purpose`, changefreq: 'monthly', priority: '0.6' },
       { loc: `${appUrl}/privacy`, changefreq: 'monthly', priority: '0.5' },
+      { loc: `${appUrl}/politik-konfidansyalite`, changefreq: 'monthly', priority: '0.5' },
       { loc: `${appUrl}/terms`, changefreq: 'monthly', priority: '0.4' },
       { loc: `${appUrl}/data-deletion`, changefreq: 'monthly', priority: '0.3' },
       ...feedData.posts.map((p) => ({
@@ -7447,11 +10397,30 @@ ${itemsXml}
     recordInfluVisit(visitorKey, undefined, String(req.headers.referer || ''));
 
     const feedData = getInfluNetworkFeedData({ visitorKey, appUrl, limit: 40 });
+    const rawSpace = String(req.query.space || 'all').trim().toLowerCase();
+    const activeSpace: 'all' | 'videos' | 'photos' =
+      rawSpace === 'videos' ? 'videos' : rawSpace === 'photos' ? 'photos' : 'all';
+
+    const hasPostVideo = (p: any): boolean => {
+      const attHasVid = Array.isArray(p.attachments) && p.attachments.some((a: any) => a.kind === 'video');
+      const urlHasVid = Array.isArray(p.mediaUrls) && p.mediaUrls.some((u: string) => inferKindFromUrl(u) === 'video');
+      return attHasVid || urlHasVid || p.contentType === 'video' || p.contentType === 'live';
+    };
+
+    const videoPostsList = feedData.posts.filter(hasPostVideo);
+    const photoTextPostsList = feedData.posts.filter((p) => !hasPostVideo(p));
+    const filteredFeedPosts =
+      activeSpace === 'videos'
+        ? videoPostsList
+        : activeSpace === 'photos'
+          ? photoTextPostsList
+          : feedData.posts;
+
     const featured = feedData.featuredAdminPost;
     const pageTitle = 'INFLU — Akèy Piblik Rezo Sosyal & Konteni Google Search';
     const pageDesc =
       featured?.content?.slice(0, 155) ||
-      'Dekouvri dènye piblikasyon, videyo, dokiman, ak Live kreyatè ak Super Admin sou rezo INFLU.';
+      'Dekouvri dènye piblikasyon, videyo Reel, foto ak tèks sou rezo INFLU.';
 
     const jsonLd = {
       '@context': 'https://schema.org',
@@ -7461,7 +10430,7 @@ ${itemsXml}
       url: `${appUrl}/feed`,
       mainEntity: {
         '@type': 'ItemList',
-        itemListElement: feedData.posts.slice(0, 20).map((p, idx) => ({
+        itemListElement: filteredFeedPosts.slice(0, 20).map((p, idx) => ({
           '@type': 'ListItem',
           position: idx + 1,
           url: `${appUrl}/p/${encodeURIComponent(p.id)}`,
@@ -7471,27 +10440,38 @@ ${itemsXml}
     };
 
     const cardsHtml =
-      feedData.posts.length === 0
-        ? `<div class="card"><p>Poko gen piblikasyon sou rezo INFLU. Konekte pou pibliye premye konteni an!</p></div>`
-        : feedData.posts
+      filteredFeedPosts.length === 0
+        ? `<div class="card"><p>${activeSpace === 'videos' ? 'Poko gen videyo oswa Reel pibliye pou kounye a.' : activeSpace === 'photos' ? 'Poko gen piblikasyon foto oswa tèks pou kounye a.' : 'Poko gen piblikasyon sou rezo INFLU. Konekte pou pibliye premye konteni an!'}</p></div>`
+        : filteredFeedPosts
             .map((p) => {
               const mediaHtml = renderAttachmentsAndMediaHtml(p.mediaUrls, p.attachments, p.title || p.authorName);
               return `
                 <article class="card">
                   <div class="meta">
-                    <span class="author">${escapeHtml(p.authorName)} (${escapeHtml(p.authorHandle)})</span>
-                    ${p.isFeaturedAdmin ? '<span class="badge">ADMIN OFISYÈL</span>' : ''}
-                    <span class="type">${escapeHtml(p.contentType.toUpperCase())}</span>
+                    <span class="author">${escapeHtml(p.authorName)}</span>
+                    <span aria-hidden="true">·</span>
                     <span class="date">${escapeHtml(new Date(p.createdAt).toLocaleDateString())}</span>
+                    ${p.isBoosted ? '<span style="padding:2px 8px;border-radius:6px;background:rgba(245,158,11,0.18);color:#FBBF24;font-size:11px;font-weight:700;">⚡ Sponsorize</span>' : ''}
+                    ${Number(p.priceHtg || 0) > 0 ? `<span style="padding:2px 8px;border-radius:6px;background:rgba(16,185,129,0.18);color:#34D399;font-size:11px;font-weight:700;">🔒 ${Number(p.priceHtg).toLocaleString()} HTG</span>` : ''}
+                    <a href="/?dmPost=${encodeURIComponent(p.id)}" title="Voye mesaj" aria-label="Voye mesaj" style="margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9999px;background:#1877F2;color:#fff;text-decoration:none;font-size:15px;">💬</a>
                   </div>
                   ${p.title ? `<h2><a href="/p/${encodeURIComponent(p.id)}">${escapeHtml(p.title)}</a></h2>` : ''}
                   <p class="body">${escapeHtml(p.content)}</p>
-                  ${mediaHtml}
+                  ${
+                    p.isLocked
+                      ? `<div style="padding:14px;border-radius:10px;background:#18191A;border:1px solid rgba(16,185,129,0.4);margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+                           <div style="font-size:12px;color:#A7F3D0;">🔒 <strong>Konteni Peye (${Number(p.priceHtg || 0).toLocaleString()} HTG)</strong> — Debloke pou gade tout videyo a, foto yo ak fichye yo.</div>
+                           <a href="/?focusPost=${encodeURIComponent(p.id)}&monetizePost=${encodeURIComponent(p.id)}&monetizeAction=unlock" style="padding:8px 14px;border-radius:8px;background:#059669;color:#fff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;">Debloke (${Number(p.priceHtg || 0).toLocaleString()} HTG) →</a>
+                         </div>`
+                      : mediaHtml
+                  }
                   <div class="actions">
-                    <button type="button" onclick="influBarAction('like', '${escapeHtml(p.id)}')">♥ <span id="post-like-${escapeHtml(p.id)}">${p.likesCount}</span></button>
+                    <button type="button" onclick="influBarAction('like', '${escapeHtml(p.id)}')">👍 <span id="post-like-${escapeHtml(p.id)}">${p.likesCount}</span></button>
                     <button type="button" onclick="influBarAction('reshare', '${escapeHtml(p.id)}')">↻ <span id="post-reshare-${escapeHtml(p.id)}">${p.resharesCount}</span></button>
                     <span>👁 ${p.viewsCount}</span>
                     <span>💬 ${p.commentsCount}</span>
+                    <a href="/?focusPost=${encodeURIComponent(p.id)}&monetizePost=${encodeURIComponent(p.id)}&monetizeAction=tip" class="dm-action" style="background:rgba(16,185,129,0.18);color:#34D399;">💵 Sipòte</a>
+                    <a href="/?dmPost=${encodeURIComponent(p.id)}" class="dm-action">💬 Mesaj</a>
                     <a href="/p/${encodeURIComponent(p.id)}" class="open-link">Ouvri Piblikasyon →</a>
                   </div>
                 </article>
@@ -7511,6 +10491,7 @@ ${itemsXml}
       likedByMe: featured?.likedByMe,
       resharedByMe: featured?.resharedByMe,
     });
+    const adsensePubId = getAdsensePublisherId();
 
     res.status(200).type('html').send(`<!DOCTYPE html>
 <html lang="ht">
@@ -7533,59 +10514,246 @@ ${itemsXml}
   <meta name="twitter:description" content="${escapeHtml(pageDesc)}" />
   <meta name="twitter:image" content="${escapeHtml(`${appUrl}/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg`)}" />
   ${renderVerificationMetaTagsHtml()}
+  ${adsensePubId ? `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escapeHtml(adsensePubId)}" crossorigin="anonymous"></script>` : ''}
   <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
   <style>
-    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0B0F17;color:#E2E8F0;padding-bottom:92px;}
-    .wrap{max-width:860px;margin:0 auto;padding:28px 18px;}
-    .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:24px;}
-    .title{font-size:24px;font-weight:800;color:#fff;margin:0;}
-    .sub{font-size:13px;color:#94A3B8;margin-top:4px;}
-    .cta{padding:9px 16px;border-radius:10px;background:#4F46E5;color:#fff;font-size:12px;font-weight:700;text-decoration:none;}
-    .card{background:#111724;border:1px solid #1E293B;border-radius:16px;padding:20px;margin-bottom:16px;}
-    .meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#94A3B8;margin-bottom:10px;}
-    .author{font-weight:700;color:#F8FAFC;}
-    .badge{background:rgba(99,102,241,0.2);color:#A5B4FC;border:1px solid rgba(99,102,241,0.4);padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;}
-    .type{background:#1E293B;color:#CBD5E1;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;}
-    h2{margin:0 0 8px;font-size:18px;color:#fff;}
-    h2 a{color:#fff;text-decoration:none;}
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#18191A;color:#E4E6EB;padding-bottom:92px;}
+    .fb-top{position:sticky;top:0;z-index:40;background:#242526;border-bottom:1px solid #3A3B3C;padding:10px 16px;}
+    .fb-top-in{max-width:960px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;}
+    .fb-brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:#E4E6EB;}
+    .fb-mark{width:38px;height:38px;border-radius:10px;object-fit:cover;border:1px solid #3A3B3C;display:block;flex-shrink:0;}
+    .fb-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+    .fb-tab{padding:8px 14px;border-radius:8px;font-size:13px;font-weight:600;color:#B0B3B8;text-decoration:none;border-bottom:2px solid transparent;}
+    .fb-tab.active{color:#1877F2;background:rgba(24,119,242,0.12);border-bottom-color:#1877F2;}
+    .wrap{max-width:680px;margin:0 auto;padding:20px 14px;}
+    .cta{padding:8px 14px;border-radius:8px;background:#1877F2;color:#fff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;}
+    .card{background:#242526;border:1px solid #3A3B3C;border-radius:14px;padding:16px;margin-bottom:16px;}
+    .meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#B0B3B8;margin-bottom:10px;}
+    .author{font-family:monospace;font-weight:700;font-size:13px;color:#E4E6EB;}
+    h2{margin:0 0 8px;font-size:16px;color:#E4E6EB;}
+    h2 a{color:#E4E6EB;text-decoration:none;}
     h2 a:hover{text-decoration:underline;}
-    .body{font-size:14px;line-height:1.65;color:#CBD5E1;white-space:pre-wrap;margin:0 0 12px;}
-    .media{width:100%;max-height:420px;object-fit:cover;border-radius:12px;border:1px solid #1E293B;margin-bottom:12px;}
-    .media-video{width:100%;max-height:440px;border-radius:12px;border:1px solid #1E293B;background:#000;}
+    .body{font-size:14px;line-height:1.6;color:#E4E6EB;white-space:pre-wrap;margin:0 0 12px;}
+    .media{width:100%;max-height:460px;object-fit:cover;border-radius:10px;border:1px solid #3A3B3C;margin-bottom:12px;}
+    .media-video{width:100%;max-height:520px;border-radius:10px;border:1px solid #3A3B3C;background:#000;display:block;cursor:pointer;}
     .att-video-wrap{margin-bottom:12px;}
-    .att-meta-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#94A3B8;margin-top:6px;}
-    .att-card{display:block;background:#0B0F17;border:1px solid #1E293B;border-radius:12px;padding:12px 14px;margin-bottom:10px;text-decoration:none;}
+    .att-meta-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#B0B3B8;margin-top:6px;}
+    .att-card{display:block;background:#18191A;border:1px solid #3A3B3C;border-radius:10px;padding:12px 14px;margin-bottom:10px;text-decoration:none;}
     .att-link{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-    .att-dl{padding:6px 11px;border-radius:8px;background:#4F46E5;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;}
-    .actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px;color:#94A3B8;padding-top:10px;border-top:1px solid #1E293B;}
-    .actions button{background:#0B0F17;border:1px solid #334155;color:#E2E8F0;padding:5px 10px;border-radius:8px;cursor:pointer;font-size:12px;}
-    .open-link{margin-left:auto;color:#818CF8;font-weight:700;text-decoration:none;}
+    .att-dl{padding:6px 11px;border-radius:8px;background:#1877F2;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;}
+    .actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:12px;color:#B0B3B8;padding-top:10px;border-top:1px solid #3A3B3C;}
+    .actions button{background:#3A3B3C;border:0;color:#E4E6EB;padding:6px 12px;border-radius:8px;cursor:pointer;font-size:12px;font-weight:600;}
+    .dm-action{background:rgba(0,132,255,0.18);color:#4599FF;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;}
+    .open-link{margin-left:auto;color:#4599FF;font-weight:700;text-decoration:none;}
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="top">
-      <div>
-        <h1 class="title">INFLU — Rezo Piblik & Google Feed</h1>
-        <div class="sub">${feedData.subscriberCount} Abòne · ${feedData.uniqueVisitorsCount} Vizitè Retni · Endekse sou Google Search</div>
+  <header class="fb-top">
+    <div class="fb-top-in">
+      <a href="/feed" class="fb-brand">
+        <img src="/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg" alt="INFLU" class="fb-mark" />
+        <div>
+          <div style="font-size:15px;font-weight:800;">INFLU</div>
+          <div style="font-size:11px;color:#B0B3B8;">${feedData.subscriberCount} Abòne · ${feedData.uniqueVisitorsCount} Vizitè</div>
+        </div>
+      </a>
+      <nav class="fb-tabs" aria-label="Espas Fil Aktyalite">
+        <a href="/feed" class="fb-tab ${activeSpace === 'all' ? 'active' : ''}">Tout (${feedData.posts.length})</a>
+        <a href="/feed?space=videos" class="fb-tab ${activeSpace === 'videos' ? 'active' : ''}">Videyo &amp; Reels (${videoPostsList.length})</a>
+        <a href="/feed?space=photos" class="fb-tab ${activeSpace === 'photos' ? 'active' : ''}">Foto &amp; Tèks (${photoTextPostsList.length})</a>
+      </nav>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <a href="/?openDm=1" class="cta" style="background:#0084FF;">💬 Mesaj DM</a>
+        <a href="/" class="cta">Antre sou INFLU →</a>
       </div>
-      <a href="/" class="cta">Antre sou Platfòm INFLU →</a>
     </div>
+  </header>
+  <main class="wrap">
+    ${renderPublicAdBannerHtml('public_feed')}
     ${cardsHtml}
-  </div>
+  </main>
+  <script>
+    (function(){
+      if (typeof IntersectionObserver === 'undefined') return;
+      var vids = document.querySelectorAll('.influ-reel-video');
+      var obs = new IntersectionObserver(function(entries){
+        entries.forEach(function(en){
+          if (en.isIntersecting && en.intersectionRatio >= 0.5) {
+            en.target.play().catch(function(){});
+          } else {
+            en.target.pause();
+          }
+        });
+      }, { threshold: [0.25, 0.5] });
+      vids.forEach(function(v){ obs.observe(v); });
+    })();
+  </script>
   ${barHtml}
 </body>
 </html>`);
   });
 
-  app.get(['/p/:id', '/p/:id/'], (req, res) => {
+  app.get(['/apk', '/apk/', '/download', '/download/'], (req, res) => {
     const appUrl = getAppUrl(req);
+    const config = getChristmasPromoConfig(appUrl);
+    const authedUser = getOptionalAuthedUser(req);
+    const visitorKey = getOrCreateVisitorKey(req, res, null);
+    const rawIp =
+      String(req.headers['x-forwarded-for'] || '')
+        .split(',')[0]
+        .trim() ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const rawUa = String(req.headers['user-agent'] || '').slice(0, 120);
+    const networkKey = `net:${crypto.createHash('sha256').update(`${rawIp}|${rawUa}`).digest('hex').slice(0, 24)}`;
+    const refCode = String(req.query.ref || '').trim();
+    const challengeId = String(req.query.st || '').trim();
+    if (refCode || challengeId) {
+      recordApkReferralVisit({
+        referralCode: refCode,
+        challengeId,
+        visitorKey,
+        networkKey,
+        visitorUserId: authedUser?.id ? String(authedUser.id) : undefined,
+        christmasPromoEnabled: config.christmasPromoEnabled,
+      });
+    }
+    const apkHref = config.apkDownloadUrl ? safeAdTargetUrl(config.apkDownloadUrl) : `${appUrl}/`;
+    const apkCanonical = `${appUrl}/apk`;
+    const shareParams = new URLSearchParams();
+    if (refCode) shareParams.set('ref', refCode);
+    if (challengeId) shareParams.set('st', challengeId);
+    const personalShareUrl = shareParams.toString()
+      ? `${apkCanonical}?${shareParams.toString()}`
+      : apkCanonical;
+    const shareHeadline = 'Dekouvri app INFLU gratis pou Desanm! Pibliye sou Rezo INFLU, Google ak Fil Aktyalite yo:';
+    const encUrl = encodeURIComponent(personalShareUrl);
+    const encText = encodeURIComponent(`${shareHeadline} ${personalShareUrl}`);
+    const waShare = `https://wa.me/?text=${encText}`;
+    const fbShare = `https://www.facebook.com/sharer/sharer.php?u=${encUrl}&quote=${encodeURIComponent(shareHeadline)}`;
+    const tgShare = `https://t.me/share/url?url=${encUrl}&text=${encodeURIComponent(shareHeadline)}`;
+    const adsHtml = renderPublicAdBannerHtml('public_feed');
+
+    res.status(200).type('html').send(`<!DOCTYPE html>
+<html lang="ht">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telechaje APK INFLU — Plan Nwèl Gratis Desanm</title>
+  <meta name="description" content="Pataje APK INFLU la ak zanmi w yo pou debloke Plan Nwèl Gratis Desanm epi pibliye sou Rezo INFLU, Google ak Fil Aktyalite yo." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="${escapeHtml(apkCanonical)}" />
+  <meta property="og:site_name" content="INFLU" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Telechaje APK INFLU — Plan Nwèl Gratis Desanm" />
+  <meta property="og:description" content="Pataje aplikasyon INFLU la epi pibliye konteni gratis sou Rezo INFLU, Google ak Fil Aktyalite Piblik yo." />
+  <meta property="og:url" content="${escapeHtml(apkCanonical)}" />
+  <meta property="og:image" content="${escapeHtml(`${appUrl}/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg`)}" />
+  ${renderVerificationMetaTagsHtml()}
+  <style>
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0B0F17;color:#E2E8F0;line-height:1.6;}
+    .wrap{max-width:760px;margin:0 auto;padding:32px 18px 64px;}
+    .card{background:#111724;border:1px solid #1E293B;border-radius:18px;padding:28px;margin-bottom:18px;}
+    h1{margin:0 0 8px;color:#fff;font-size:26px;}
+    .badge{display:inline-block;padding:4px 10px;border-radius:8px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.4);color:#6EE7B7;font-size:11px;font-weight:700;margin-bottom:12px;}
+    .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;border:0;font-size:13px;font-weight:700;text-decoration:none;color:#fff;background:#4F46E5;margin-right:8px;margin-top:8px;cursor:pointer;}
+    .btn-green{background:#059669;}
+    .btn-fb{background:#1877F2;}
+    .btn-tg{background:#0284C7;}
+    .btn-dark{background:#1E293B;border:1px solid #334155;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;font-size:13px;gap:10px;flex-wrap:wrap;">
+      <a href="/feed" style="display:inline-flex;align-items:center;gap:8px;color:#818CF8;text-decoration:none;font-weight:700;">
+        <img src="/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg" alt="INFLU" style="width:28px;height:28px;border-radius:8px;object-fit:cover;border:1px solid #334155;" />
+        <span>← Akèy Piblik INFLU</span>
+      </a>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <a href="/?openDm=1" style="color:#38BDF8;text-decoration:none;font-weight:700;">💬 Mesaj DM</a>
+        <a href="/" style="color:#E2E8F0;text-decoration:none;font-weight:700;">Louvri App Web la →</a>
+      </div>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+        <img src="/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg" alt="INFLU" style="width:44px;height:44px;border-radius:12px;object-fit:cover;border:1px solid #334155;" />
+        <div>
+          <div class="badge" style="margin-bottom:4px;">PLAN NWÈL &amp; DESANM · 0 GDES ($0.00 USD)</div>
+          <h1 style="margin:0;">Aplikasyon &amp; APK Ofisyèl INFLU</h1>
+        </div>
+      </div>
+      <p style="color:#CBD5E1;font-size:14px;">Pataje lyen APK INFLU sa a ak zanmi w yo pou debloke Plan Nwèl Gratis la, pibliye dirèkteman sou Rezo INFLU, parèt sou Google Search, epi pwomouvwa sou Fil Aktyalite Facebook ak lot rezo piblik yo san API pwofil itilizatè.</p>
+      <div style="margin:12px 0;padding:10px 12px;border-radius:10px;background:#0B0F17;border:1px solid #1E293B;font-family:monospace;font-size:12px;color:#93C5FD;word-break:break-all;">
+        ${escapeHtml(personalShareUrl)}
+      </div>
+      <div>
+        <a href="${escapeHtml(apkHref)}" ${config.apkDownloadUrl ? 'download' : ''} class="btn btn-green">${config.apkDownloadUrl ? '⬇ Telechaje APK INFLU' : '🚀 Louvri App INFLU'}</a>
+        <button type="button" id="apk-native-share" class="btn">📤 Pataje Dirèkteman</button>
+        <a href="${escapeHtml(waShare)}" target="_blank" rel="noopener noreferrer" class="btn btn-green">WhatsApp ↗</a>
+        <a href="${escapeHtml(fbShare)}" target="_blank" rel="noopener noreferrer" class="btn btn-fb">Facebook ↗</a>
+        <a href="${escapeHtml(tgShare)}" target="_blank" rel="noopener noreferrer" class="btn btn-tg">Telegram ↗</a>
+        <button type="button" id="apk-copy-link" class="btn btn-dark">📋 Kopye Lyen</button>
+        <a href="/" class="btn btn-dark">Konekte &amp; Debloke Plan Nwèl →</a>
+      </div>
+      <div id="apk-share-feedback" style="margin-top:10px;font-size:12px;color:#6EE7B7;min-height:18px;"></div>
+    </div>
+    ${adsHtml}
+  </div>
+  <script>
+    (function(){
+      var shareUrl = ${JSON.stringify(personalShareUrl)};
+      var shareText = ${JSON.stringify(shareHeadline)};
+      var fb = document.getElementById('apk-share-feedback');
+      var nativeBtn = document.getElementById('apk-native-share');
+      var copyBtn = document.getElementById('apk-copy-link');
+      if (nativeBtn) {
+        nativeBtn.addEventListener('click', function(){
+          if (navigator.share) {
+            navigator.share({ title: 'INFLU — Plan Nwèl Gratis', text: shareText, url: shareUrl }).catch(function(){});
+          } else if (navigator.clipboard) {
+            navigator.clipboard.writeText(shareUrl).then(function(){
+              if (fb) fb.textContent = '✓ Lyen pataj la kopye! Pataje l ak zanmi w yo.';
+            }).catch(function(){});
+          }
+        });
+      }
+      if (copyBtn) {
+        copyBtn.addEventListener('click', function(){
+          if (navigator.clipboard) {
+            navigator.clipboard.writeText(shareUrl).then(function(){
+              if (fb) fb.textContent = '✓ Lyen Kopye!';
+              setTimeout(function(){ if (fb) fb.textContent = ''; }, 2400);
+            }).catch(function(){});
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`);
+  });
+
+  app.get(['/p/:id', '/p/:id/'], (req, res) => {
+    const appUrl = getCanonicalAppUrl(req);
     const postId = String(req.params.id || '').trim();
     const authedUser = getOptionalAuthedUser(req);
     const visitorKey = getOrCreateVisitorKey(req, res, authedUser);
     recordInfluVisit(visitorKey, postId, String(req.headers.referer || ''));
 
-    const found = getInfluNetworkPostById(postId, visitorKey, appUrl);
+    // Track real visitor click/view onto any linked promotion campaign
+    try {
+      db.prepare(
+        "UPDATE promotion_campaigns SET boost_clicks = boost_clicks + 1 WHERE target_id = ? OR target_id IN (SELECT source_post_id FROM influ_network_posts WHERE id = ?)"
+      ).run(postId, postId);
+    } catch {
+      // non-fatal
+    }
+
+    const found = getInfluNetworkPostById(postId, visitorKey, appUrl, {
+      currentUserId: authedUser?.id || undefined,
+    });
     if (!found) {
       res.status(404).type('html').send(
         renderLegalPage('Piblikasyon pa jwenn', 'INFLU Social Network', '<p>Piblikasyon sa a pa disponib ankò. <a href="/feed" style="color:#818CF8">Gade akèy piblik INFLU →</a></p>')
@@ -7594,14 +10762,20 @@ ${itemsXml}
     }
 
     const { post, comments } = found;
-    const feedMeta = getInfluNetworkFeedData({ visitorKey, appUrl, limit: 5 });
+    const feedMeta = getInfluNetworkFeedData({ visitorKey, currentUserId: authedUser?.id || undefined, appUrl, limit: 5 });
     const featured = feedMeta.featuredAdminPost || post;
     const safeImg = post.mediaUrls.map(safeMediaOrLinkUrl).find((u) => u && inferKindFromUrl(u) === 'photo') || '';
     const safeExt = safeMediaOrLinkUrl(post.externalSourceUrl);
-    const mediaHtml = renderAttachmentsAndMediaHtml(post.mediaUrls, post.attachments, post.title || post.authorName);
+    const mediaHtml = post.isLocked
+      ? `<div style="padding:18px;border-radius:12px;background:#18191A;border:1px solid rgba(16,185,129,0.45);margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+           <div style="font-size:13px;color:#A7F3D0;">🔒 <strong>Konteni Peye (${Number(post.priceHtg || 0).toLocaleString()} HTG)</strong><div style="font-size:12px;color:#94A3B8;margin-top:4px;">Peye ak MonCash, NatCash oswa Tranzak pou debloke tout konteni an ak fichye yo.</div></div>
+           <a href="/?focusPost=${encodeURIComponent(post.id)}&monetizePost=${encodeURIComponent(post.id)}&monetizeAction=unlock" style="padding:9px 16px;border-radius:8px;background:#059669;color:#fff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap;">Debloke (${Number(post.priceHtg || 0).toLocaleString()} HTG) →</a>
+         </div>`
+      : renderAttachmentsAndMediaHtml(post.mediaUrls, post.attachments, post.title || post.authorName);
     const seoTitle = `${post.title || post.authorName} — INFLU`;
     const seoDesc = (post.content || post.title || 'Piblikasyon ofisyèl sou INFLU').slice(0, 160);
     const canonical = `${appUrl}/p/${encodeURIComponent(post.id)}`;
+    const adsensePubId = getAdsensePublisherId();
 
     const schemaObj = {
       '@context': 'https://schema.org',
@@ -7664,60 +10838,70 @@ ${itemsXml}
   <meta name="twitter:description" content="${escapeHtml(seoDesc)}" />
   <meta name="twitter:image" content="${escapeHtml(safeImg ? (safeImg.startsWith('http') ? safeImg : `${appUrl}${safeImg}`) : `${appUrl}/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg`)}" />
   ${renderVerificationMetaTagsHtml()}
+  ${adsensePubId ? `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escapeHtml(adsensePubId)}" crossorigin="anonymous"></script>` : ''}
   <script type="application/ld+json">${safeJsonLd(schemaObj)}</script>
   <style>
-    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0B0F17;color:#E2E8F0;padding-bottom:98px;}
-    .wrap{max-width:780px;margin:0 auto;padding:28px 18px;}
-    .nav{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;font-size:13px;}
-    .nav a{color:#818CF8;text-decoration:none;font-weight:700;}
-    .card{background:#111724;border:1px solid #1E293B;border-radius:16px;padding:24px;}
-    .meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#94A3B8;margin-bottom:12px;}
-    .badge{background:rgba(99,102,241,0.2);color:#A5B4FC;border:1px solid rgba(99,102,241,0.4);padding:2px 8px;border-radius:6px;font-size:10px;font-weight:700;}
-    h1{margin:0 0 12px;font-size:24px;color:#fff;}
-    .content{font-size:15px;line-height:1.7;color:#CBD5E1;white-space:pre-wrap;margin-bottom:16px;}
-    .media{width:100%;max-height:480px;object-fit:cover;border-radius:12px;border:1px solid #1E293B;margin-top:12px;}
-    .media-video{width:100%;max-height:480px;border-radius:12px;border:1px solid #1E293B;background:#000;margin-top:12px;}
+    body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#18191A;color:#E4E6EB;padding-bottom:98px;}
+    .wrap{max-width:720px;margin:0 auto;padding:24px 16px;}
+    .nav{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;font-size:13px;}
+    .nav a{color:#4599FF;text-decoration:none;font-weight:700;}
+    .card{background:#242526;border:1px solid #3A3B3C;border-radius:14px;padding:20px;}
+    .meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:#B0B3B8;margin-bottom:12px;}
+    h1{margin:0 0 10px;font-size:22px;color:#E4E6EB;}
+    .content{font-size:15px;line-height:1.65;color:#E4E6EB;white-space:pre-wrap;margin-bottom:14px;}
+    .media{width:100%;max-height:500px;object-fit:cover;border-radius:10px;border:1px solid #3A3B3C;margin-top:12px;}
+    .media-video{width:100%;max-height:520px;border-radius:10px;border:1px solid #3A3B3C;background:#000;margin-top:12px;display:block;cursor:pointer;}
     .att-video-wrap{margin-top:12px;}
-    .att-meta-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#94A3B8;margin-top:6px;}
-    .att-card{display:block;background:#0B0F17;border:1px solid #1E293B;border-radius:12px;padding:12px 14px;margin-top:12px;text-decoration:none;}
+    .att-meta-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#B0B3B8;margin-top:6px;}
+    .att-card{display:block;background:#18191A;border:1px solid #3A3B3C;border-radius:10px;padding:12px 14px;margin-top:12px;text-decoration:none;}
     .att-link{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-    .att-dl{padding:7px 12px;border-radius:8px;background:#4F46E5;color:#fff;font-size:12px;font-weight:700;white-space:nowrap;}
-    .stats{display:flex;flex-wrap:wrap;gap:14px;margin-top:18px;padding-top:14px;border-top:1px solid #1E293B;font-size:12px;color:#94A3B8;}
-    .cmt-box{margin-top:20px;background:#111724;border:1px solid #1E293B;border-radius:16px;padding:20px;}
-    .cmt{padding:10px 0;border-bottom:1px solid #1E293B;}
-    .cmt-head{font-size:12px;color:#94A3B8;display:flex;justify-content:space-between;}
-    .cmt-head strong{color:#fff;}
-    .cmt-body{font-size:13px;color:#CBD5E1;margin-top:4px;white-space:pre-wrap;}
+    .att-dl{padding:7px 12px;border-radius:8px;background:#1877F2;color:#fff;font-size:12px;font-weight:700;white-space:nowrap;}
+    .stats{display:flex;flex-wrap:wrap;gap:14px;margin-top:16px;padding-top:14px;border-top:1px solid #3A3B3C;font-size:12px;color:#B0B3B8;}
+    .cmt-box{margin-top:16px;background:#242526;border:1px solid #3A3B3C;border-radius:14px;padding:18px;}
+    .cmt{padding:10px 0;border-bottom:1px solid #3A3B3C;}
+    .cmt-head{font-size:12px;color:#B0B3B8;display:flex;justify-content:space-between;}
+    .cmt-head strong{color:#E4E6EB;font-family:monospace;}
+    .cmt-body{font-size:13px;color:#E4E6EB;margin-top:4px;white-space:pre-wrap;}
     .form-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;}
-    .form-row input{flex:1;min-width:160px;padding:9px 12px;border-radius:9px;border:1px solid #334155;background:#0B0F17;color:#fff;font-size:12px;}
-    .form-row button{padding:9px 16px;border-radius:9px;border:0;background:#4F46E5;color:#fff;font-size:12px;font-weight:700;cursor:pointer;}
+    .form-row input{flex:1;min-width:160px;padding:9px 14px;border-radius:9999px;border:1px solid #3A3B3C;background:#3A3B3C;color:#E4E6EB;font-size:12px;}
+    .form-row button{padding:9px 16px;border-radius:9999px;border:0;background:#1877F2;color:#fff;font-size:12px;font-weight:700;cursor:pointer;}
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="nav">
-      <a href="/feed">← Akèy Piblik INFLU</a>
-      <a href="/">Konekte sou INFLU</a>
+      <a href="/feed" style="display:inline-flex;align-items:center;gap:8px;">
+        <img src="/assets/aistudio/Gemini_Generated_Image_1mte8p1mte8p1mte_5ad1944c.jpeg" alt="INFLU" style="width:28px;height:28px;border-radius:8px;object-fit:cover;border:1px solid #3A3B3C;" />
+        <span>← Akèy Piblik INFLU</span>
+      </a>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <a href="/?openDm=1" style="padding:7px 12px;border-radius:8px;background:#0084FF;color:#fff;font-size:12px;">💬 Mesaj DM</a>
+        <a href="/">Konekte sou INFLU</a>
+      </div>
     </div>
     <article class="card">
       <div class="meta">
-        <strong style="color:#fff">${escapeHtml(post.authorName)}</strong>
-        <span>${escapeHtml(post.authorHandle)}</span>
-        ${post.isFeaturedAdmin ? '<span class="badge">ADMIN OFISYÈL</span>' : ''}
-        <span class="badge">${escapeHtml(post.contentType.toUpperCase())}</span>
+        <strong style="color:#E4E6EB;font-family:monospace;font-size:13px;">${escapeHtml(post.authorName)}</strong>
+        <span aria-hidden="true">·</span>
         <span>${escapeHtml(new Date(post.createdAt).toLocaleString())}</span>
+        <a href="/?dmPost=${encodeURIComponent(post.id)}" title="Voye mesaj" aria-label="Voye mesaj" style="margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:9999px;background:#1877F2;color:#fff;text-decoration:none;font-size:15px;">💬</a>
       </div>
       ${post.title ? `<h1>${escapeHtml(post.title)}</h1>` : ''}
       <div class="content">${escapeHtml(post.content)}</div>
       ${mediaHtml}
       ${safeExt ? `<div style="margin-top:14px;"><a href="${escapeHtml(safeExt)}" target="_blank" rel="noopener noreferrer" style="color:#818CF8;font-size:13px;font-weight:600;">Gade sous orijinal la ↗</a></div>` : ''}
-      <div class="stats">
+      <div class="stats" style="align-items:center;">
         <span>👁 ${post.viewsCount} Vi (${post.uniqueVisitorsCount} Vizitè)</span>
         <span>♥ <span id="post-like-${escapeHtml(post.id)}">${post.likesCount}</span> Liké</span>
         <span>↻ <span id="post-reshare-${escapeHtml(post.id)}">${post.resharesCount}</span> Repartager</span>
         <span>💬 ${post.commentsCount} Kòmantè</span>
+        <a href="/?focusPost=${encodeURIComponent(post.id)}&monetizePost=${encodeURIComponent(post.id)}&monetizeAction=tip" style="padding:7px 12px;border-radius:8px;background:#059669;color:#fff;text-decoration:none;font-weight:700;">💵 Sipòte Kreyatè</a>
+        <a href="/?dmPost=${encodeURIComponent(post.id)}" style="margin-left:auto;padding:7px 12px;border-radius:8px;background:#0084FF;color:#fff;text-decoration:none;font-weight:700;">💬 Voye Mesaj DM</a>
       </div>
+      ${renderPublicFeedShareButtonsHtml(canonical, post.title || post.authorName, post.content)}
     </article>
+
+    <div style="margin-top:16px;">${renderPublicAdBannerHtml('public_feed')}</div>
 
     <section class="cmt-box">
       <h2 style="margin:0 0 12px;font-size:15px;color:#fff;">Kòmantè Odyans INFLU</h2>
@@ -7960,16 +11144,16 @@ ${itemsXml}
   <div class="wrap">
     <div class="nav">
       <a href="/">← Retounen sou INFLU</a>
-      <a href="/purpose">Objectif de l'application</a>
-      <a href="/privacy">Politique de confidentialité</a>
-      <a href="/terms">Conditions d'utilisation</a>
-      <a href="/data-deletion">Suppression des données</a>
+      <a href="/privacy">Politik Konfidansyalite</a>
+      <a href="/terms">Kondisyon Itilizasyon</a>
+      <a href="/purpose">Apropo INFLU</a>
+      <a href="/data-deletion">Efase Done</a>
     </div>
     <div class="card">
       <h1>${escapeHtml(title)}</h1>
       <div class="sub">${escapeHtml(subtitle)}</div>
       ${bodyHtml}
-      <div class="footer">INFLU — Multisocial Publishing Hub · Contact : support@influ.app</div>
+      <div class="footer">INFLU — Rezo Piblik &amp; Espas Kreyatè (Mòd Nwèl Aktif) · Sipò : support@influ.app</div>
     </div>
   </div>
 </body>
@@ -7979,22 +11163,26 @@ ${itemsXml}
   app.get(['/terms', '/terms/', '/conditions', '/conditions/'], (req, res) => {
     res.status(200).type('html').send(
       renderLegalPage(
-        "Conditions d'utilisation (Terms of Service)",
-        'Dernière mise à jour : 2026 · INFLU Multisocial Publishing Hub',
+        'Kondisyon Itilizasyon (Terms of Service)',
+        'Dènye mizajou : Desanm 2026 · INFLU — Mòd Nwèl Aktif',
         `
-        <h2>1. Acceptation des conditions</h2>
-        <p>En utilisant l'application web INFLU (« le Service »), vous acceptez les présentes Conditions d'utilisation ainsi que les conditions des plateformes sociales tierces que vous choisissez de connecter (Pinterest, TikTok, Instagram, Facebook, YouTube, X, LinkedIn, Twitch).</p>
-        <h2>2. Description du Service</h2>
-        <p>INFLU permet aux créateurs et entreprises de rédiger, planifier, publier (y compris des Épingles et tableaux Pinterest), synchroniser les statistiques d'engagement et diffuser du contenu en direct vers leurs propres comptes sociaux autorisés via OAuth 2.0 officiel.</p>
-        <h2>3. Responsabilités de l'utilisateur</h2>
+        <h2>1. Akseptasyon Kondisyon yo</h2>
+        <p>Lè w itilize aplikasyon INFLU la, ou aksepte kondisyon itilizasyon sa yo ak règleman kominote Rezo INFLU la pandan Mòd Nwèl la aktif.</p>
+        <h2>2. Sèvis ki Disponib Kounye a (Mòd Nwèl)</h2>
         <ul>
-          <li>Vous conservez l'entière responsabilité du contenu publié depuis votre espace INFLU et garantissez disposer des droits nécessaires sur vos médias.</li>
-          <li>Il est interdit d'utiliser INFLU pour du spam, du harcèlement, des contenus illégaux ou toute violation des règles des API partenaires.</li>
+          <li><strong>Piblikasyon sou Rezo INFLU &amp; Google :</strong> Pibliye tèks, foto, videyo ak lyen sou fil piblik INFLU ak paj ki pare pou Google Search.</li>
+          <li><strong>Plan Nwèl Gratis &amp; Pataj APK :</strong> Kreyatè yo ka pibliye gratis sou Rezo INFLU pandan kanpay Nwèl la lè yo pataje aplikasyon an ak lòt moun.</li>
+          <li><strong>Sèvis k ap Vini Biento :</strong> Koneksyon dirèk ak lòt gwo rezo sosyal ak Live Studio ap prepare pou ouvri konplètman aprè peryòd Nwèl la.</li>
         </ul>
-        <h2>4. Abonnements et paiements</h2>
-        <p>L'accès aux fonctionnalités avancées peut nécessiter un abonnement mensuel réglé via MonCash, NatCash ou Tranzak. Les paiements vérifiés activent immédiatement les droits correspondants pour la période convenue.</p>
-        <h2>5. Résiliation</h2>
-        <p>Vous pouvez révoquer l'accès OAuth d'INFLU ou supprimer votre compte à tout moment depuis votre espace de travail ou les paramètres de sécurité de chaque réseau social.</p>
+        <h2>3. Responsablite Itilizatè a</h2>
+        <ul>
+          <li>Ou responsab konteni ou pibliye sou INFLU epi ou konfime ou gen dwa sou foto, videyo ak tèks ou poste yo.</li>
+          <li>Li entèdi pou itilize INFLU pou spam, arasman, fwod, oswa konteni ilegal.</li>
+        </ul>
+        <h2>4. Abònman ak Peman</h2>
+        <p>Plan peye yo (1,000 Gdes ak 2,000 Gdes oswa ekivalan USD) trete atravè MonCash, NatCash oswa Tranzak. Yon fwa peman an konfime, avantaj plan ou an aktive otomatikman sou kont ou.</p>
+        <h2>5. Fèmti Kont</h2>
+        <p>Ou ka sispann itilize sèvis la oswa mande pou efase kont ou nenpòt ki lè depi tab Sipò a oswa sou paj Efase Done a.</p>
         `,
         req,
         '/terms'
@@ -8003,26 +11191,37 @@ ${itemsXml}
   });
 
   app.get(
-    ['/privacy', '/privacy/', '/privacy-policy', '/privacy-policy/', '/confidentialite', '/confidentialite/'],
+    [
+      '/privacy',
+      '/privacy/',
+      '/privacy-policy',
+      '/privacy-policy/',
+      '/confidentialite',
+      '/confidentialite/',
+      '/politik-konfidansyalite',
+      '/politik-konfidansyalite/',
+    ],
     (req, res) => {
       res.status(200).type('html').send(
         renderLegalPage(
-          'Politique de confidentialité (Privacy Policy)',
-          'Dernière mise à jour : 2026 · INFLU Multisocial Publishing Hub',
+          'Politik Konfidansyalite (Privacy Policy)',
+          'Dènye mizajou : Desanm 2026 · INFLU — Mòd Nwèl Aktif',
           `
-        <h2>1. Données collectées</h2>
-        <p>INFLU collecte uniquement les informations strictement nécessaires au fonctionnement du service :</p>
+        <h2>1. Enfòmasyon Nou Kolekte</h2>
+        <p>INFLU kolekte sèlman enfòmasyon ki nesesè pou fè espas travay ou ak piblikasyon ou yo mache byen:</p>
         <ul>
-          <li><strong>Informations de compte :</strong> nom d'affichage, adresse e-mail, langue préférée et photo de profil.</li>
-          <li><strong>Jetons OAuth autorisés :</strong> jetons d'accès, identifiants de comptes/tableaux/chaînes et permissions explicitement accordées lors de votre connexion OAuth 2.0 (Pinterest, TikTok, YouTube, Instagram, Facebook, X, LinkedIn, Twitch).</li>
-          <li><strong>Contenus et métriques :</strong> brouillons, médias téléversés, publications ou Épingles programmées, journaux de publication et statistiques d'engagement consultées par l'utilisateur.</li>
+          <li><strong>Enfòmasyon Kont ou :</strong> Non kreyatè ou, adrès imèl ou, foto pwofil ou ak lang ou chwazi.</li>
+          <li><strong>Piblikasyon ak Medya :</strong> Tèks, foto, videyo ak deskripsyon ou chwazi pibliye sou Rezo INFLU ak Google Piblik.</li>
+          <li><strong>Estatistik ak Aktivite :</strong> Kantite vi, jèm, kòmantè ak pataj pou konteni piblik ou yo.</li>
         </ul>
-        <h2>2. Utilisation des données et intégration Pinterest</h2>
-        <p>Vos données et jetons API sont utilisés exclusivement pour exécuter les actions que vous initiez (création et publication d'Épingles sur vos tableaux Pinterest, planification multi-réseaux, diffusion en direct, synchronisation des commentaires/likes/partages et gestion de vos publications). INFLU ne vend, ne loue et ne transfère jamais vos données personnelles ou jetons API à des courtiers en données ou tiers non autorisés.</p>
-        <h2>3. Sécurité, chiffrement et stockage</h2>
-        <p>Les secrets d'application, mots de passe hachés et jetons OAuth sont stockés exclusivement côté serveur dans un environnement sécurisé et ne sont jamais exposés dans les scripts publics du navigateur ni dans l'interface utilisateur.</p>
-        <h2>4. Conservation, révocation et suppression</h2>
-        <p>Vous pouvez déconnecter Pinterest ou tout autre réseau social à tout moment depuis l'onglet <em>Comptes connectés</em>, révoquer l'autorisation depuis vos paramètres de sécurité Pinterest, ou demander l'effacement complet de vos données via la page <a href="/data-deletion" style="color:#818CF8">Suppression des données</a>.</p>
+        <h2>2. Sèvis ki Aktif nan Mòd Nwèl la</h2>
+        <p>Kounye a se <strong>Mòd Nwèl</strong> ki aktif sou INFLU. Piblikasyon itilizatè yo parèt sou Rezo INFLU, sou Google Search ak sou fil piblik nou yo. Bouton koneksyon dirèk pou lòt rezo sosyal yo ak Live Studio ap rete fèmen jiskaske tout sèvis yo ouvri nèt.</p>
+        <h2>3. Sekirite Peman (MonCash, NatCash ak Tranzak)</h2>
+        <p>Lè w chwazi yon plan abònman, peman an fèt atravè patnè peman ki sekirize (MonCash, NatCash ak Tranzak). <strong>INFLU pa janm sove nimewo kat kredi, kòd sekirite (CVV), ni kòd PIN bous elektwonik ou sou sèvè li.</strong> Nou konsève sèlman nimewo kòmand ak estati verifikasyon peman an pou nou ka aktive plan ou san pwoblèm.</p>
+        <h2>4. Piblisite ak Pataj Done</h2>
+        <p>INFLU pa vann ni lwe enfòmasyon pèsonèl ou bay okenn lòt konpayi. Espas piblisite ak anons yo jere dirèkteman pa administrasyon INFLU san pataje done prive itilizatè yo.</p>
+        <h2>5. Pwoteksyon Done ak Dwa Ou</h2>
+        <p>Tout modpas ak koneksyon yo pwoteje sou sèvè sekirize nou yo epi okenn kle sekirite pa ekspoze bay piblik la. Ou ka mande koreksyon oswa efase tout done kont ou nenpòt ki lè sou paj <a href="/data-deletion" style="color:#818CF8">Efase Done</a> a oswa nan tab <em>Sipò</em> aplikasyon an.</p>
         `,
           req,
           '/privacy'
@@ -8037,26 +11236,19 @@ ${itemsXml}
       const appUrl = getAppUrl(req);
       res.status(200).type('html').send(
         renderLegalPage(
-          "Objectif de l'application (Application Purpose)",
-          'Documentation officielle pour la vérification des partenaires API (Pinterest, Meta, Google, TikTok, X, LinkedIn)',
+          'Apropo INFLU — Objektif Aplikasyon an',
+          'Platfòm Piblikasyon Rezo INFLU &amp; Google (Mòd Nwèl Aktif)',
           `
-        <h2>1. Présentation générale d'INFLU</h2>
-        <p><strong>INFLU</strong> (<a href="${escapeHtml(appUrl)}" style="color:#818CF8">${escapeHtml(appUrl)}</a>) est une plateforme SaaS de gestion et de publication sociale multi-réseaux destinée aux créateurs de contenu, marques, agences et PME. Son objectif principal est de centraliser la création, la planification, la publication et l'analyse de contenu depuis un tableau de bord unique.</p>
-        <h2>2. Objectif spécifique de l'intégration Pinterest</h2>
-        <p>L'intégration de l'API Pinterest dans INFLU permet aux utilisateurs authentifiés qui connectent volontairement leur compte Pinterest via OAuth 2.0 officiel de :</p>
+        <h2>1. Kisa INFLU ye?</h2>
+        <p><strong>INFLU</strong> (<a href="${escapeHtml(appUrl)}" style="color:#818CF8">${escapeHtml(appUrl)}</a>) se yon espas kreyatè ak piblikasyon milti-rezo ki pèmèt enfliyansè, biznis ak kominote yo kreye konteni yon sèl fwa epi pataje l fasilman.</p>
+        <h2>2. Fonksyon ki Aktif pandan Mòd Nwèl la</h2>
         <ul>
-          <li><strong>Lire leur profil et leurs tableaux (<code>user_accounts:read</code>, <code>boards:read</code>) :</strong> afficher le compte Pinterest connecté et permettre à l'utilisateur de sélectionner le tableau cible avant publication.</li>
-          <li><strong>Créer et publier des Épingles (<code>pins:write</code>, <code>pins:read</code>) :</strong> publier directement ou planifier des Épingles (images, vidéos, titres, descriptions et liens de destination) vers leurs propres tableaux Pinterest depuis le compositeur INFLU.</li>
-          <li><strong>Consulter les statistiques de performance :</strong> afficher dans leur historique INFLU les vues, réactions et statuts de publication de leurs Épingles publiées.</li>
+          <li><strong>Rezo INFLU &amp; Google Search :</strong> Chak pòs, foto ak videyo ou pibliye resevwa yon paj piblik pwòp ki pare pou parèt sou Google ak Rezo INFLU.</li>
+          <li><strong>Plan Nwèl Gratis &amp; Pataj :</strong> Pwomosyon Nwèl la pèmèt kreyatè yo pibliye gratis pandan y ap pataje aplikasyon an ak zanmi yo.</li>
+          <li><strong>Peman Abònman Sekirize :</strong> Peman MonCash, NatCash ak Tranzak verifye pou aktive plan yo rapidman.</li>
         </ul>
-        <h2>3. Fonctionnalités principales de la plateforme</h2>
-        <ul>
-          <li><strong>Compositeur unifié :</strong> préparation de textes, photos, vidéos, documents et campagnes adaptés à chaque réseau social connecté.</li>
-          <li><strong>Calendrier &amp; file de programmation :</strong> planification horaire automatique et suivi de l'état d'envoi.</li>
-          <li><strong>Gestion de diffusion en direct &amp; engagement :</strong> coordination des directs et centralisation des statistiques pour les comptes autorisés.</li>
-        </ul>
-        <h2>4. Conformité, sécurité et contrôle utilisateur</h2>
-        <p>Aucune publication n'est effectuée sans action ou programmation explicite de l'utilisateur propriétaire du compte. Tous les échanges OAuth 2.0 s'effectuent via HTTPS avec stockage serveur sécurisé des jetons. Consultez notre <a href="/privacy" style="color:#818CF8">Politique de confidentialité</a> et nos <a href="/terms" style="color:#818CF8">Conditions d'utilisation</a>.</p>
+        <h2>3. Sèvis ki Prè pou Vini Biento</h2>
+        <p>Aprè kanpay Nwèl la, koneksyon dirèk ak lòt rezo sosyal yo ak Live Studio ap ouvri pou tout itilizatè yo. Pou plis detay, li <a href="/privacy" style="color:#818CF8">Politik Konfidansyalite</a> a ak <a href="/terms" style="color:#818CF8">Kondisyon Itilizasyon</a> yo.</p>
         `,
           req,
           '/purpose'
@@ -8068,14 +11260,14 @@ ${itemsXml}
   app.get(['/data-deletion', '/data-deletion/'], (req, res) => {
     res.status(200).type('html').send(
       renderLegalPage(
-        'Suppression des données utilisateur (Data Deletion)',
-        'Instructions pour révoquer votre accès et effacer vos données INFLU',
+        'Efase Done Itilizatè (Data Deletion)',
+        'Enstriksyon senp pou mande efase kont ou ak done ou sou INFLU',
         `
-        <h2>Comment supprimer vos données</h2>
+        <h2>Kijan pou w efase done ou yo sou INFLU</h2>
         <ul>
-          <li>Connectez-vous à votre compte INFLU, ouvrez <strong>Réseaux connectés</strong> et cliquez sur <strong>Déconnecter</strong> pour effacer immédiatement les jetons OAuth d'un réseau.</li>
-          <li>Vous pouvez également révoquer l'autorisation directement depuis les paramètres Applications/Sécurité de Pinterest, Facebook, Instagram, Google/YouTube, TikTok, X, LinkedIn ou Twitch.</li>
-          <li>Pour une suppression complète de votre compte et de votre historique, contactez l'administrateur depuis l'onglet <strong>Support</strong> ou écrivez à <strong>support@influ.app</strong> avec l'adresse e-mail de votre compte.</li>
+          <li>Konekte sou kont INFLU ou a, ouvri tab <strong>Sipò</strong> nan meni an, epi voye yon mesaj ak tit <em>Efase Kont Mwen</em>.</li>
+          <li>Oubyen ekri nou dirèkteman nan <strong>support@influ.app</strong> ak adrès imèl ou itilize pou kont INFLU ou a.</li>
+          <li>Ekip administrasyon an ap efase pwofil ou, pòs ou yo ak tout done pèsonèl ki asosye ak kont ou nan yon delè rapid.</li>
         </ul>
         `,
         req,
@@ -8084,8 +11276,13 @@ ${itemsXml}
     );
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
   // --- Vite / Static Frontend Serving with Dynamic Absolute SEO Metadata ---
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'custom',
@@ -8096,7 +11293,7 @@ ${itemsXml}
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(indexPath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        const seoHtml = injectAbsoluteSeoIntoHtml(transformed, getAppUrl(req), req.path);
+        const seoHtml = injectAbsoluteSeoIntoHtml(transformed, getCanonicalAppUrl(req), req.path);
         res.status(200).type('html').send(seoHtml);
       } catch (err) {
         next(err);
@@ -8104,16 +11301,99 @@ ${itemsXml}
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const distIndex = path.join(distDir, 'index.html');
+    const rawDistHtml = fs.readFileSync(distIndex, 'utf8');
     app.use(express.static(distDir, { index: false }));
+    app.get('/assets/*', (_req, res) => {
+      res.status(404).send('Asset not found');
+    });
     app.get('*', (req, res) => {
-      const distIndex = path.join(distDir, 'index.html');
-      const rawHtml = fs.readFileSync(distIndex, 'utf8');
-      const seoHtml = injectAbsoluteSeoIntoHtml(rawHtml, getAppUrl(req), req.path);
+      const seoHtml = injectAbsoluteSeoIntoHtml(rawDistHtml, getCanonicalAppUrl(req), req.path);
       res.status(200).type('html').send(seoHtml);
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/influ-dm' });
+
+  wss.on('connection', (ws, req) => {
+    try {
+      const parsedUrl = new URL(req.url || '/ws/influ-dm', 'http://localhost');
+      const queryToken = String(parsedUrl.searchParams.get('token') || '').trim();
+      let cookieToken = '';
+      const rawCookie = String(req.headers.cookie || '');
+      for (const part of rawCookie.split(';')) {
+        const [k, ...rest] = part.trim().split('=');
+        if (k === 'influ_session') {
+          cookieToken = decodeURIComponent(rest.join('=')).trim();
+          break;
+        }
+      }
+      const rawToken = queryToken || cookieToken;
+      if (!rawToken) {
+        ws.close(4001, 'Authentication required');
+        return;
+      }
+      const session = db
+        .prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?')
+        .get(hashToken(rawToken)) as { user_id: string; expires_at: string } | undefined;
+      if (!session || new Date(session.expires_at).getTime() < Date.now()) {
+        ws.close(4001, 'Invalid session');
+        return;
+      }
+      const userRow = db
+        .prepare('SELECT id, account_status FROM users WHERE id = ?')
+        .get(session.user_id) as { id: string; account_status: string } | undefined;
+      if (!userRow || userRow.account_status === 'suspended') {
+        ws.close(4003, 'Account unavailable');
+        return;
+      }
+
+      const uid = userRow.id;
+      let set = userDmSockets.get(uid);
+      if (!set) {
+        set = new Set<WebSocket>();
+        userDmSockets.set(uid, set);
+      }
+      set.add(ws);
+
+      ws.send(JSON.stringify({ type: 'dm:connected', userId: uid }));
+      ws.on('close', () => {
+        const currentSet = userDmSockets.get(uid);
+        if (currentSet) {
+          currentSet.delete(ws);
+          if (currentSet.size === 0) userDmSockets.delete(uid);
+        }
+      });
+    } catch {
+      ws.close(4000, 'Connection error');
+    }
+  });
+
+  // Checkpoint any pending WAL frames on startup and create initial recovery snapshot if needed
+  try {
+    createRecoverySnapshot();
+  } catch {
+    checkpointDatabase();
+  }
+
+  const gracefulWalFlush = () => {
+    try {
+      checkpointDatabase();
+    } catch {
+      // ignore
+    }
+  };
+  process.once('SIGINT', () => {
+    gracefulWalFlush();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    gracefulWalFlush();
+    process.exit(0);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Influ server running on http://0.0.0.0:${PORT}`);
   });
 }

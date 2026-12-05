@@ -238,6 +238,34 @@ export const NativeNetworkAuthModal: React.FC<NativeNetworkAuthModalProps> = ({
 
   if (!platform) return null;
 
+  const isAdminUser = user?.role === 'super_admin' || user?.role === 'admin';
+  if (!isAdminUser) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+        <div className="w-full max-w-md bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl text-center">
+          <div className="w-11 h-11 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-500 mx-auto">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Mòd Nwèl · Koneksyon Rezo Fèmen
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Koneksyon dirèk ak paramèt rezo sosyal yo fèmen pandan Mòd Nwèl la. Tout sèvis yo ap disponib biento! Ou ka kontinye pibliye sou Rezo INFLU, Google, ak fil aktyalite piblik yo.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+          >
+            Fèmen
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const spec = getPlatformSpecSafe(platform, customNetworks);
   const netTheme = getNetworkThemeSafe(platform, spec.name);
 

@@ -119,7 +119,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 text-xs font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingEngagement ? 'animate-spin' : ''}`} />
-              <span>{syncingEngagement ? 'Ap Sync...' : 'Sync Likes/Shares'}</span>
+              <span>{syncingEngagement ? 'Ap Aktyalize...' : 'Aktyalize Likes/Shares'}</span>
             </button>
           )}
           {unreadCount > 0 && (
@@ -280,7 +280,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 text-xs font-medium text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingEngagement ? 'animate-spin' : ''}`} />
-                <span>{syncingEngagement ? 'Ap Sync...' : 'Sync Likes/Shares'}</span>
+                <span>{syncingEngagement ? 'Ap Aktyalize...' : 'Aktyalize Likes/Shares'}</span>
               </button>
             )}
             {unreadCount > 0 && (
@@ -637,9 +637,9 @@ export const AboutModal: React.FC<AboutModalProps> = ({
         <div className="p-5 overflow-y-auto space-y-4 text-xs text-slate-600 dark:text-slate-300">
           <p className="leading-relaxed">
             <strong>INFLU</strong> se yon estidyo jesyon ak piblikasyon milti-platfòm ki fèt pou
-            enfliyansè, kreyatè konteni, ak biznis yo. Soti nan yon sèl kote, ou ka konekte kont ou yo,
-            pibliye foto/videyo/tèks, lanse difizyon Live an dirèk sou plizyè rezo an menm tan,
-            epi swiv pèfòmans ou ak Konseye Enfliyansè IA a.
+            enfliyansè, kreyatè konteni, ak biznis yo. Pandan <strong>Mòd Nwèl</strong> la aktif,
+            ou ka pibliye foto, videyo, tèks ak lyen dirèkteman sou Rezo INFLU ak Google Piblik,
+            pandan koneksyon dirèk ak lòt rezo sosyal yo ak Live Studio ap prepare pou ouvri biento.
           </p>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 space-y-2.5">
@@ -647,8 +647,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <Crown className="w-4 h-4 text-amber-400" />
               <span>Plan Abònman & Pri Multi-Deviz</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {(['starter_500', 'pro_1000'] as const).map((pid) => {
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(['christmas_apk', 'starter_500', 'pro_1000'] as const).map((pid) => {
                 const plan = PLAN_CATALOG[pid];
                 const prices = formatMultiCurrency(plan.priceHtg);
                 return (
@@ -657,8 +657,11 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                     className="p-3 rounded-lg bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 space-y-1"
                   >
                     <div className="font-semibold text-slate-900 dark:text-white">{plan.name}</div>
-                    <div className="font-mono text-[11px] text-indigo-500 dark:text-indigo-400">
-                      {prices.fullText}
+                    <div className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                      {prices.gdesText}
+                    </div>
+                    <div className="font-mono text-[11px] font-semibold text-indigo-500 dark:text-indigo-400">
+                      {prices.usdText}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       {plan.description}
@@ -694,6 +697,25 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px]">
+            <a
+              href="/privacy"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+            >
+              Politik Konfidansyalite
+            </a>
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-slate-500 dark:text-slate-400 hover:underline"
+            >
+              Kondisyon Itilizasyon
+            </a>
           </div>
         </div>
       </div>
@@ -915,9 +937,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({ customNetworks }) => {
       <div className="p-5 space-y-4 text-xs text-slate-600 dark:text-slate-300">
         <p className="leading-relaxed">
           <strong>INFLU</strong> se yon estidyo jesyon ak piblikasyon milti-platfòm ki fèt pou
-          enfliyansè, kreyatè konteni, ak biznis yo. Soti nan yon sèl kote, ou ka konekte kont ou yo,
-          pibliye foto/videyo/tèks, lanse difizyon Live an dirèk sou plizyè rezo an menm tan,
-          pibliye sou rezo INFLU ak Google Piblik, epi swiv pèfòmans ou ak Konseye Enfliyansè IA a.
+          enfliyansè, kreyatè konteni, ak biznis yo. Pandan <strong>Mòd Nwèl</strong> la aktif,
+          ou ka pibliye sou Rezo INFLU ak Google Piblik, jere estatistik ou ak Konseye Enfliyansè IA a,
+          pandan tout lòt koneksyon rezo sosyal ak Live Studio ap prepare pou ouvri biento.
         </p>
 
         <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 space-y-2.5">
@@ -925,8 +947,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({ customNetworks }) => {
             <Crown className="w-4 h-4 text-amber-400" />
             <span>Plan Abònman & Pri Multi-Deviz</span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {(['starter_500', 'pro_1000'] as const).map((pid) => {
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {(['christmas_apk', 'starter_500', 'pro_1000'] as const).map((pid) => {
               const plan = PLAN_CATALOG[pid];
               const prices = formatMultiCurrency(plan.priceHtg);
               return (
@@ -935,8 +957,11 @@ export const AboutPage: React.FC<AboutPageProps> = ({ customNetworks }) => {
                   className="p-3 rounded-lg bg-white dark:bg-[#131A26] border border-slate-200 dark:border-slate-800 space-y-1"
                 >
                   <div className="font-semibold text-slate-900 dark:text-white">{plan.name}</div>
-                  <div className="font-mono text-[11px] text-indigo-500 dark:text-indigo-400">
-                    {prices.fullText}
+                  <div className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                    {prices.gdesText}
+                  </div>
+                  <div className="font-mono text-[11px] font-semibold text-indigo-500 dark:text-indigo-400">
+                    {prices.usdText}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     {plan.description}
@@ -972,6 +997,33 @@ export const AboutPage: React.FC<AboutPageProps> = ({ customNetworks }) => {
               </div>
             ))}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px]">
+          <a
+            href="/privacy"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+          >
+            Politik Konfidansyalite
+          </a>
+          <a
+            href="/terms"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-slate-500 dark:text-slate-400 hover:underline"
+          >
+            Kondisyon Itilizasyon
+          </a>
+          <a
+            href="/data-deletion"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-slate-500 dark:text-slate-400 hover:underline"
+          >
+            Efase Done
+          </a>
         </div>
       </div>
     </div>

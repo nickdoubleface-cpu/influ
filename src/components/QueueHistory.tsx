@@ -29,11 +29,12 @@ import {
   PromotionCampaignRecord,
   RemoteDeletePlatformResult,
   SocialPlatform,
+  SubscriptionPlanId,
   UserProfile,
 } from '../types';
 import { resolveChannelUrl } from '../utils/channelUrl';
 import {
-  canUseLiveAndPromote,
+  canPromoteOnInfluOrFeed,
   getAllAvailablePlatforms,
   getPlatformSpecSafe,
 } from '../utils/planAccess';
@@ -49,9 +50,11 @@ interface QueueHistoryProps {
   onPostsChange: (posts: PostRecord[]) => void;
   onPromotionCreated?: (campaign: PromotionCampaignRecord) => void;
   onEngagementSynced?: () => void;
+  onCreditsBalanceChange?: (newBalance: number) => void;
+  onOpenCreditTopup?: () => void;
   onDuplicateToComposer: (post: PostRecord) => void;
   onNavigateCompose: () => void;
-  onOpenPlanModal?: (highlight?: 'starter_500' | 'pro_1000') => void;
+  onOpenPlanModal?: (highlight?: Exclude<SubscriptionPlanId, 'none'>) => void;
 }
 
 export const QueueHistory: React.FC<QueueHistoryProps> = ({
@@ -63,6 +66,8 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
   onPostsChange,
   onPromotionCreated,
   onEngagementSynced,
+  onCreditsBalanceChange,
+  onOpenCreditTopup,
   onDuplicateToComposer,
   onNavigateCompose,
   onOpenPlanModal,
@@ -82,7 +87,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
   const [promoNotice, setPromoNotice] = useState<string | null>(null);
 
   const allPlatforms = useMemo(() => getAllAvailablePlatforms(customNetworks), [customNetworks]);
-  const canPromote = canUseLiveAndPromote(user);
+  const canPromote = canPromoteOnInfluOrFeed(user);
 
   const filteredPosts = useMemo(() => {
     return posts.filter((post) => {
@@ -112,9 +117,21 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
 
   const handlePublishNow = async (postId: string) => {
     setBusyId(postId);
+    setPromoNotice(null);
     try {
-      const { post } = await api.publishExistingPost(postId);
+      const { post, creditsBalance: nextCredits } = await api.publishExistingPost(postId);
+      if (typeof nextCredits === 'number') {
+        onCreditsBalanceChange?.(nextCredits);
+      }
       onPostsChange(posts.map((p) => (p.id === postId ? post : p)));
+    } catch (err: any) {
+      if (typeof err?.balanceCredits === 'number') {
+        onCreditsBalanceChange?.(err.balanceCredits);
+      }
+      setPromoNotice(err?.message || 'Pa kapab pibliye pòs sa a kounye a.');
+      if (err?.code === 'INSUFFICIENT_CREDITS') {
+        onOpenCreditTopup?.();
+      }
     } finally {
       setBusyId(null);
     }
@@ -130,7 +147,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
       onEngagementSynced?.();
       setPromoNotice(res.summary);
     } catch (err: any) {
-      setPromoNotice(err?.message || 'Erè pandan sync engagement.');
+      setPromoNotice(err?.message || 'Erè pandan aktyalizasyon angajman.');
     } finally {
       setSyncingAll(false);
     }
@@ -146,7 +163,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
       onEngagementSynced?.();
       setPromoNotice(res.summary);
     } catch (err: any) {
-      setPromoNotice(err?.message || 'Erè pandan sync engagement.');
+      setPromoNotice(err?.message || 'Erè pandan aktyalizasyon angajman.');
     } finally {
       setSyncingPostId(null);
     }
@@ -198,7 +215,13 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
     setBusyId(postId);
     setPromoNotice(null);
     try {
-      const { campaign } = await api.promoteTarget({ targetType: 'post', targetId: postId });
+      const { campaign, creditsBalance: nextCredits } = await api.promoteTarget({
+        targetType: 'post',
+        targetId: postId,
+      });
+      if (typeof nextCredits === 'number') {
+        onCreditsBalanceChange?.(nextCredits);
+      }
       onPostsChange(
         posts.map((p) =>
           p.id === postId ? { ...p, autoPromoted: true, promotionCampaign: campaign } : p
@@ -206,10 +229,16 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
       );
       onPromotionCreated?.(campaign);
       setPromoNotice(
-        `Pwomosyon aktive (+${campaign.boostReach.toLocaleString()} Reach)!`
+        `Motè Pwomosyon Turbo aktive (+${campaign.boostReach.toLocaleString()} Reach)!`
       );
     } catch (err: any) {
+      if (typeof err?.balanceCredits === 'number') {
+        onCreditsBalanceChange?.(err.balanceCredits);
+      }
       setPromoNotice(err.message);
+      if (err?.code === 'INSUFFICIENT_CREDITS') {
+        onOpenCreditTopup?.();
+      }
     } finally {
       setBusyId(null);
     }
@@ -247,7 +276,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 text-indigo-600 dark:text-indigo-300 text-xs font-semibold transition-colors whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-            <span>{syncingAll ? 'Ap Sync...' : 'Sync Angajman & Notifikasyon'}</span>
+            <span>{syncingAll ? 'Ap Aktyalize...' : 'Aktyalize Angajman & Notifikasyon'}</span>
           </button>
           <button
             type="button"
@@ -429,7 +458,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
                       )}
 
                       <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                        {post.content || '(Media-only post)'}
+                        {post.content || '(Pòs ak medya sèlman)'}
                       </p>
 
                       {/* Network Status Row */}
@@ -548,14 +577,14 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
                         disabled={syncingPostId === post.id}
                         onClick={() => handleSyncOneEngagement(post.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
-                        title="Sync Likes, Comments & Shares"
+                        title="Aktyalize Likes, Kòmantè & Shares"
                       >
                         <RefreshCw
                           className={`w-3 h-3 text-indigo-500 ${
                             syncingPostId === post.id ? 'animate-spin' : ''
                           }`}
                         />
-                        <span>Sync</span>
+                        <span>Aktyalize</span>
                       </button>
                     )}
 
@@ -567,7 +596,7 @@ export const QueueHistory: React.FC<QueueHistoryProps> = ({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold transition-colors"
                       >
                         <Rocket className="w-3 h-3" />
-                        <span>{canPromote ? 'Pwomouvwa' : 'Promo (1,000 Gdes)'}</span>
+                        <span>{canPromote ? 'Pwomouvwa' : 'Promo (Nwèl / 2,000 Gdes)'}</span>
                       </button>
                     )}
 

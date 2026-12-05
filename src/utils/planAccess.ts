@@ -35,7 +35,7 @@ export const CONTENT_MODE_META: Record<
   },
   live: {
     label: 'Go Live',
-    description: 'YouTube, Twitch, Facebook & Instagram Live (Plan 1,000 Gdes / VIP)',
+    description: 'YouTube, Twitch, Facebook & Instagram Live (Plan 2,000 Gdes / VIP)',
   },
 };
 
@@ -47,8 +47,17 @@ export function hasFullPlanAccess(user?: UserProfile | null): boolean {
   return user.subscriptionStatus === 'active' && user.subscriptionPlan === 'pro_1000';
 }
 
+export function isChristmasPlanActive(user?: UserProfile | null): boolean {
+  if (!user) return false;
+  return user.subscriptionStatus === 'active' && user.subscriptionPlan === 'christmas_apk';
+}
+
 export function canUseLiveAndPromote(user?: UserProfile | null): boolean {
   return hasFullPlanAccess(user);
+}
+
+export function canPromoteOnInfluOrFeed(user?: UserProfile | null): boolean {
+  return hasFullPlanAccess(user) || isChristmasPlanActive(user);
 }
 
 export function getAllAvailablePlatforms(

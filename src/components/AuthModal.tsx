@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { signInWithGoogleFirebase } from '../lib/firebaseGoogleAuth';
@@ -8,22 +8,31 @@ import { InfluLogo } from './InfluLogo';
 
 interface AuthModalProps {
   isOpen: boolean;
+  initialMode?: 'login' | 'register';
   onClose: () => void;
   onAuthenticated: (user: UserProfile) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
+  initialMode = 'login',
   onClose,
   onAuthenticated,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setErrorMsg(null);
+    }
+  }, [isOpen, initialMode]);
 
   if (!isOpen) return null;
 
@@ -36,20 +45,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         mode === 'register'
           ? await api.register({ email, password, displayName })
           : await api.login({ email, password });
-      onAuthenticated(res.user);
-      onClose();
-    } catch (err: any) {
-      setErrorMsg(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoSwitch = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await api.demoLogin();
       onAuthenticated(res.user);
       onClose();
     } catch (err: any) {
@@ -214,13 +209,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </form>
 
         <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={handleDemoSwitch}
-            className="w-full py-2 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors"
-          >
-            Switch to Pre-Populated Demo Creator (Maya Lin)
-          </button>
           <div className="text-[11px] text-center text-slate-400 dark:text-slate-500 flex items-center justify-center gap-1.5 pt-1">
             <Lock className="w-3 h-3" />
             <span>Konekte ak email admin nan pou ouvri Paj Admin lan</span>
